@@ -23,7 +23,7 @@ index.js                                      # 按平台加载
 |------|------|
 | macOS | `brew install glib pkg-config cmake`；Node ≥ 20 |
 | Linux | `libglib2.0-dev pkg-config cmake` |
-| Windows | MSVC + CMake + vcpkg `glib:x64-windows`；设 `VCPKG_ROOT` |
+| Windows | CMake + vcpkg `glib:x64-windows`（设 `VCPKG_ROOT`），或 MSYS2 mingw64（自动检测 `C:/msys64`，需 `glib2`/`pkgconf`/`gcc`） |
 
 ```bash
 npm install
@@ -47,10 +47,10 @@ const buf = gerbv.exportRs274x(img);
 ```bash
 npm install js-gerbv
 # 或尚未上 npm 时：
-npm install github:Huaqiu-Electronics/js-gerbv#v0.1.0
+npm install github:Huaqiu-Electronics/js-gerbv#v0.1.1
 ```
 
-GitHub Release 资产：`js-gerbv-v*-darwin-arm64.tar.gz`（见 Releases）。
+GitHub Release 资产：`js-gerbv-v*-darwin-arm64.tar.gz`、`js-gerbv-v*-win32-x64.tar.gz`（见 Releases）。
 
 本地联调可用 `"js-gerbv": "file:../js-gerbv"`。
 
@@ -60,7 +60,7 @@ GitHub Release 资产：`js-gerbv-v*-darwin-arm64.tar.gz`（见 Releases）。
 npm run build && npm run smoke   # 产出 prebuilds/darwin-arm64（含捆绑 dylib）
 git add prebuilds/darwin-arm64
 git commit -m "chore: add darwin-arm64 prebuild"
-git tag v0.1.0 && git push origin main --tags   # 触发 release workflow
+git tag v0.1.1 && git push origin main --tags   # 触发 release workflow
 # npm（需登录或仓库 secret NPM_TOKEN）：
 npm publish --access public
 ```

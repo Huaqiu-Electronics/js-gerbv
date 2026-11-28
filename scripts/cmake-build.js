@@ -20,9 +20,11 @@ const buildType =
 
 function run(cmd, args, opts = {}) {
   console.log("+", cmd, args.join(" "));
+  // Do not use shell:true — Windows would split arguments containing spaces
+  // (e.g. -DCMAKE_JS_INC=C:\Program Files\nodejs\include\node).
   const r = spawnSync(cmd, args, {
     stdio: "inherit",
-    shell: process.platform === "win32",
+    shell: false,
     env: process.env,
     ...opts,
   });
@@ -71,20 +73,59 @@ function resolveNodeInc() {
     candidates.push("/usr/include/node");
   }
   for (const c of candidates) {
-    if (fs.existsSync(path.join(c, "node.h")) || fs.existsSync(path.join(c, "node_api.h"))) {
+    if (fs.existsSync(path.join(c, "node_api.h")) || fs.existsSync(path.join(c, "node.h"))) {
       return c;
     }
   }
-  // Fallback: node -e print of process.config
-  try {
-    const out = require("child_process")
-      .execSync(
-        'node -e "const p=require(\'path\');const d=p.join(p.dirname(process.execPath),\'include\',\'node\');console.log(d)"',
-        { encoding: "utf8" }
-      )
-      .trim();
-    if (out) return out;
-  } catch (_) {}
+  // Let CMake fall back to the `node-api-headers` npm package.
+  return "";
+}
+
+/**
+ * Windows without vcpkg: use MSYS2 mingw64 glib (matches the MinGW toolchain).
+ * Mutates PATH / pkg-config env and returns extra CMake args.
+ */
+function setupMsys2() {
+  if (process.platform !== "win32" || process.env.VCPKG_ROOT) return [];
+  const root = process.env.MSYS2_ROOT || "C:/msys64";
+  const mingw = path.join(root, "mingw64");
+  const bin = path.join(mingw, "bin");
+  if (!fs.existsSync(path.join(bin, "gcc.exe"))) return [];
+  process.env.PATH = bin + path.delimiter + (process.env.PATH || "");
+  const prefix = process.env.CMAKE_PREFIX_PATH;
+  process.env.CMAKE_PREFIX_PATH = prefix ? mingw + path.delimiter + prefix : mingw;
+  const pc = path.join(mingw, "lib", "pkgconfig");
+  if (fs.existsSync(pc)) {
+    const prev = process.env.PKG_CONFIG_PATH;
+    process.env.PKG_CONFIG_PATH = prev ? pc + path.delimiter + prev : pc;
+  }
+  const pkgconf = path.join(bin, "pkg-config.exe");
+  if (fs.existsSync(pkgconf)) return ["-DPKG_CONFIG_EXECUTABLE=" + pkgconf];
+  return [];
+}
+
+/**
+ * Windows: link against node.lib so N-API symbols resolve at link time.
+ * node-gyp caches it under %LOCALAPPDATA%/node-gyp/Cache/<version>/<arch>/node.lib.
+ */
+function resolveNodeLib() {
+  if (process.env.CMAKE_JS_LIB) return process.env.CMAKE_JS_LIB;
+  const candidates = [path.join(path.dirname(process.execPath), "node.lib")];
+  const local =
+    process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  candidates.push(
+    path.join(
+      local,
+      "node-gyp",
+      "Cache",
+      process.versions.node,
+      process.arch,
+      "node.lib"
+    )
+  );
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
   return "";
 }
 
@@ -129,6 +170,7 @@ function cmakePrefixArgs() {
 }
 
 function main() {
+  const msys2Args = setupMsys2();
   const cmake = which("cmake");
   if (!cmake) {
     console.error("error: cmake not found in PATH");
@@ -145,9 +187,14 @@ function main() {
     "-DCMAKE_BUILD_TYPE=" + buildType,
     ...cmakeGeneratorArgs(),
     ...cmakePrefixArgs(),
+    ...msys2Args,
   ];
   if (nodeIncPath) {
     configure.push("-DCMAKE_JS_INC=" + nodeIncPath);
+  }
+  if (process.platform === "win32") {
+    const nodeLib = resolveNodeLib();
+    if (nodeLib) configure.push("-DCMAKE_JS_LIB=" + nodeLib);
   }
 
   run(cmake, configure);

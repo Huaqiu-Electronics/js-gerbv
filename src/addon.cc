@@ -4,11 +4,12 @@
  */
 #include <napi.h>
 
-extern "C" {
+// gerbv.h已经自带 extern "C" 包装；glib 2.90 的 gwin32.h 含 C++ 模板，
+// 不能再套一层 extern "C"（会报 template with C linkage）。
 #include "gerbv.h"
-}
 
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <unistd.h>
 
@@ -119,6 +120,14 @@ std::string ReadFileBytes(const char* path) {
   return out;
 }
 
+std::string TempPath(const char* suffix) {
+  static unsigned counter = 0;
+  const auto name =
+      "hqpcb-gerbv-" + std::to_string(getpid()) + "-" +
+      std::to_string(counter++) + suffix;
+  return (std::filesystem::temp_directory_path() / name).string();
+}
+
 Napi::Value ExportRs274x(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   if (info.Length() < 1) {
@@ -130,14 +139,13 @@ Napi::Value ExportRs274x(const Napi::CallbackInfo& info) {
     Napi::Error::New(env, "invalid image").ThrowAsJavaScriptException();
     return env.Null();
   }
-  char path[256];
-  std::snprintf(path, sizeof(path), "/tmp/hqpcb-gerbv-%d.gbr", getpid());
-  if (!gerbv_export_rs274x_file_from_image(path, h->image, nullptr)) {
+  const std::string path = TempPath(".gbr");
+  if (!gerbv_export_rs274x_file_from_image(path.c_str(), h->image, nullptr)) {
     Napi::Error::New(env, "gerbv_export_rs274x_file_from_image failed").ThrowAsJavaScriptException();
     return env.Null();
   }
-  std::string data = ReadFileBytes(path);
-  std::remove(path);
+  std::string data = ReadFileBytes(path.c_str());
+  std::remove(path.c_str());
   return Napi::Buffer<char>::Copy(env, data.data(), data.size());
 }
 
@@ -152,14 +160,13 @@ Napi::Value ExportDrill(const Napi::CallbackInfo& info) {
     Napi::Error::New(env, "invalid image").ThrowAsJavaScriptException();
     return env.Null();
   }
-  char path[256];
-  std::snprintf(path, sizeof(path), "/tmp/hqpcb-gerbv-%d.drl", getpid());
-  if (!gerbv_export_drill_file_from_image(path, h->image, nullptr)) {
+  const std::string path = TempPath(".drl");
+  if (!gerbv_export_drill_file_from_image(path.c_str(), h->image, nullptr)) {
     Napi::Error::New(env, "gerbv_export_drill_file_from_image failed").ThrowAsJavaScriptException();
     return env.Null();
   }
-  std::string data = ReadFileBytes(path);
-  std::remove(path);
+  std::string data = ReadFileBytes(path.c_str());
+  std::remove(path.c_str());
   return Napi::Buffer<char>::Copy(env, data.data(), data.size());
 }
 

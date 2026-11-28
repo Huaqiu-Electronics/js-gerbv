@@ -46,6 +46,7 @@ function run(cmd, args, opts = {}) {
 
 function copyWinRuntimeDlls() {
   const dllNames = [
+    // vcpkg-style names
     "glib-2.0-0.dll",
     "gobject-2.0-0.dll",
     "gio-2.0-0.dll",
@@ -55,6 +56,18 @@ function copyWinRuntimeDlls() {
     "iconv-2.dll",
     "ffi-8.dll",
     "zlib1.dll",
+    // MSYS2 mingw64 names
+    "libglib-2.0-0.dll",
+    "libgobject-2.0-0.dll",
+    "libgio-2.0-0.dll",
+    "libgmodule-2.0-0.dll",
+    "libintl-8.dll",
+    "libpcre2-8-0.dll",
+    "libiconv-2.dll",
+    "libffi-8.dll",
+    "libstdc++-6.dll",
+    "libgcc_s_seh-1.dll",
+    "libwinpthread-1.dll",
   ];
   const searchDirs = [];
   if (process.env.VCPKG_ROOT) {
@@ -63,6 +76,8 @@ function copyWinRuntimeDlls() {
       path.join(process.env.VCPKG_ROOT, "installed", "x86-windows", "bin")
     );
   }
+  const msys2Root = process.env.MSYS2_ROOT || "C:/msys64";
+  searchDirs.push(path.join(msys2Root, "mingw64", "bin"));
   if (process.env.GERBV_RUNTIME_DIR) {
     searchDirs.push(process.env.GERBV_RUNTIME_DIR);
   }
