@@ -36,7 +36,7 @@ npm run smoke
 ## 在应用中使用
 
 ```js
-const gerbv = require("js-gerbv");
+const gerbv = require("@huaqiu/js-gerbv");
 const img = gerbv.createImage();
 gerbv.addLine(img, 0, 0, 0.5, 0, 0.01);
 const buf = gerbv.exportRs274x(img);
@@ -45,14 +45,14 @@ const buf = gerbv.exportRs274x(img);
 安装（含已发布的 **darwin-arm64** prebuild，无需本机编）：
 
 ```bash
-npm install js-gerbv
+npm install @huaqiu/js-gerbv
 # 或尚未上 npm 时：
 npm install github:Huaqiu-Electronics/js-gerbv#v0.1.2
 ```
 
 GitHub Release 资产：`js-gerbv-v*-darwin-arm64.tar.gz`、`js-gerbv-v*-win32-x64.tar.gz`（见 Releases）。
 
-本地联调可用 `"js-gerbv": "file:../js-gerbv"`。
+本地联调可用 `"@huaqiu/js-gerbv": "file:../js-gerbv"`。
 
 ### 发布 mac prebuild
 
@@ -61,7 +61,7 @@ npm run build && npm run smoke   # 产出 prebuilds/darwin-arm64（含捆绑 dyl
 git add prebuilds/darwin-arm64
 git commit -m "chore: add darwin-arm64 prebuild"
 git tag v0.1.2 && git push origin main --tags   # 触发 release workflow
-# npm（需登录或仓库 secret NPM_TOKEN）：
+# npm（需登录或仓库 secret NPM_TOKEN；scoped 包需 public）：
 npm publish --access public
 ```
 
