@@ -1,0 +1,61 @@
+# tag v*：把仓库内已提交的 prebuilds 打成 GitHub Release 资产
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  github-release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pack prebuild archives
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist-release
+          if [ ! -d prebuilds ] || [ -z "$(ls -A prebuilds 2>/dev/null)" ]; then
+            echo "error: no prebuilds/ in repo — commit platform prebuilds before tagging"
+            exit 1
+          fi
+          for d in prebuilds/*/; do
+            key=$(basename "$d")
+            tar -C prebuilds -czf "dist-release/js-gerbv-${TAG}-${key}.tar.gz" "$key"
+            echo "packed $key"
+          done
+          ls -la dist-release/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  npm-publish:
+    runs-on: ubuntu-22.04
+    needs: github-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Publish to npm (requires NPM_TOKEN secret)
+        continue-on-error: true
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "skip: repository secret NPM_TOKEN not set"
+            exit 0
+          fi
+          npm install --no-fund --no-audit
+          npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

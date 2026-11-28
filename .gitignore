@@ -1,8 +1,11 @@
 node_modules/
 build/
 vendor/gerbv/
+dist-release/
+*.tgz
 *.node
 !prebuilds/**/*.node
+!prebuilds/**/*.dylib
 .DS_Store
 npm-debug.log*
 *.tmp

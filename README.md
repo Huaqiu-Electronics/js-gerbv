@@ -42,15 +42,28 @@ gerbv.addLine(img, 0, 0, 0.5, 0, 0.01);
 const buf = gerbv.exportRs274x(img);
 ```
 
-npm：
+安装（含已发布的 **darwin-arm64** prebuild，无需本机编）：
 
-```json
-"dependencies": {
-  "js-gerbv": "github:Huaqiu-Electronics/js-gerbv#main"
-}
+```bash
+npm install js-gerbv
+# 或尚未上 npm 时：
+npm install github:Huaqiu-Electronics/js-gerbv#v0.1.0
 ```
 
+GitHub Release 资产：`js-gerbv-v*-darwin-arm64.tar.gz`（见 Releases）。
+
 本地联调可用 `"js-gerbv": "file:../js-gerbv"`。
+
+### 发布 mac prebuild
+
+```bash
+npm run build && npm run smoke   # 产出 prebuilds/darwin-arm64（含捆绑 dylib）
+git add prebuilds/darwin-arm64
+git commit -m "chore: add darwin-arm64 prebuild"
+git tag v0.1.0 && git push origin main --tags   # 触发 release workflow
+# npm（需登录或仓库 secret NPM_TOKEN）：
+npm publish --access public
+```
 
 ## CI
 
