@@ -1,0 +1,59 @@
+# js-gerbv
+
+Node N-API 封装 [efa/gerbv](https://github.com/efa/gerbv) 核心导出路径（RS-274X / Excellon）。
+
+仓库：https://github.com/Huaqiu-Electronics/js-gerbv
+
+> 与 libgerbv 一并使用时，整体按 **GPL-2.0-or-later** 义务理解（见 `package.json`）。根目录 `LICENSE` 为仓库初始文件。
+
+## 布局
+
+```text
+prebuilds/<platform>-<arch>/gerbv_node.node   # CI / 本机 pack 产物
+build/gerbv_node.node                         # 本地 cmake 输出
+vendor/gerbv/                                 # 构建时浅克隆（gitignore）
+index.js                                      # 按平台加载
+```
+
+`platform-arch` 例：`darwin-arm64`、`linux-x64`、`win32-x64`。Windows 还会拷贝 glib 等运行时 DLL 到同目录。
+
+## 本机构建
+
+| 平台 | 依赖 |
+|------|------|
+| macOS | `brew install glib pkg-config cmake`；Node ≥ 20 |
+| Linux | `libglib2.0-dev pkg-config cmake` |
+| Windows | MSVC + CMake + vcpkg `glib:x64-windows`；设 `VCPKG_ROOT` |
+
+```bash
+npm install
+npm run build    # ensure-gerbv → cmake → pack prebuild
+npm run smoke
+```
+
+可选：`GERBV_SRC=/path/to/gerbv` 指向已有 efa/gerbv 树，跳过克隆。
+
+## 在应用中使用
+
+```js
+const gerbv = require("js-gerbv");
+const img = gerbv.createImage();
+gerbv.addLine(img, 0, 0, 0.5, 0, 0.01);
+const buf = gerbv.exportRs274x(img);
+```
+
+npm：
+
+```json
+"dependencies": {
+  "js-gerbv": "github:Huaqiu-Electronics/js-gerbv#main"
+}
+```
+
+本地联调可用 `"js-gerbv": "file:../js-gerbv"`。
+
+## CI
+
+`.github/workflows/ci.yml`：`macos-14` / `ubuntu-22.04` / `windows-2022` 矩阵编 prebuild 并上传 artifact。
+
+不支持单机交叉编译到 Windows；请在对应 OS runner 上编。

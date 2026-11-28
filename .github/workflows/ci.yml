@@ -1,0 +1,117 @@
+# js-gerbv：矩阵编 prebuild 并上传 artifact
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: js-gerbv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-14
+            platform_key: darwin-arm64
+          - name: linux-x64
+            os: ubuntu-22.04
+            platform_key: linux-x64
+          - name: windows-x64
+            os: windows-2022
+            platform_key: win32-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install deps (macOS)
+        if: runner.os == 'macOS'
+        run: brew install glib pkg-config cmake
+
+      - name: Install deps (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libglib2.0-dev pkg-config cmake
+
+      - name: Install CMake (Windows)
+        if: runner.os == 'Windows'
+        uses: lukka/get-cmake@latest
+
+      - name: Bootstrap vcpkg + glib (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:GITHUB_WORKSPACE 'vcpkg'
+          if (-not (Test-Path $root)) {
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git $root
+          }
+          & "$root\bootstrap-vcpkg.bat" -disableMetrics
+          & "$root\vcpkg.exe" install --triplet x64-windows --x-manifest-root="$env:GITHUB_WORKSPACE"
+          "VCPKG_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_DEFAULT_TRIPLET=x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: npm install
+        run: npm install --no-fund --no-audit
+
+      - name: Build + pack prebuild
+        env:
+          GERBV_RUNTIME_DIR: ${{ github.workspace }}/vcpkg/installed/x64-windows/bin
+        run: npm run build
+
+      - name: Smoke
+        run: npm run smoke
+
+      - name: Upload prebuild
+        uses: actions/upload-artifact@v4
+        with:
+          name: js-gerbv-${{ matrix.platform_key }}
+          path: prebuilds/${{ matrix.platform_key }}/
+          if-no-files-found: error
+          retention-days: 30
+
+  merge-prebuilds:
+    name: merge-prebuilds
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: _artifacts
+          pattern: js-gerbv-*
+
+      - name: Assemble prebuilds tree
+        run: |
+          set -euo pipefail
+          mkdir -p prebuilds
+          for d in _artifacts/js-gerbv-*; do
+            key=$(basename "$d" | sed 's/^js-gerbv-//')
+            mkdir -p "prebuilds/$key"
+            cp -a "$d"/. "prebuilds/$key/"
+            echo "assembled $key"
+            ls -la "prebuilds/$key"
+          done
+
+      - name: Upload merged package slice
+        uses: actions/upload-artifact@v4
+        with:
+          name: js-gerbv-prebuilds-all
+          path: |
+            index.js
+            package.json
+            README.md
+            prebuilds/
+          retention-days: 30

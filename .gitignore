@@ -1,0 +1,11 @@
+node_modules/
+build/
+vendor/gerbv/
+*.node
+!prebuilds/**/*.node
+.DS_Store
+npm-debug.log*
+*.tmp
+.idea/
+CMakeCache.txt
+CMakeFiles/

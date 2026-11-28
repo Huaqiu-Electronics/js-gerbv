@@ -1,0 +1,41 @@
+{
+  "name": "js-gerbv",
+  "version": "0.1.0",
+  "description": "Node N-API binding for libgerbv (efa/gerbv) RS-274X/Drill export",
+  "license": "GPL-2.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Huaqiu-Electronics/js-gerbv.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Huaqiu-Electronics/js-gerbv/issues"
+  },
+  "homepage": "https://github.com/Huaqiu-Electronics/js-gerbv#readme",
+  "main": "index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "ensure-gerbv": "node scripts/ensure-gerbv.js",
+    "build": "node scripts/ensure-gerbv.js && node scripts/cmake-build.js && node scripts/pack-prebuild.js",
+    "pack": "node scripts/pack-prebuild.js",
+    "smoke": "node scripts/smoke.js",
+    "install:deps": "npm install --no-fund --no-audit"
+  },
+  "files": [
+    "index.js",
+    "prebuilds/**",
+    "src/**",
+    "include/**",
+    "shim/**",
+    "CMakeLists.txt",
+    "scripts/**",
+    "vcpkg.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "node-addon-api": "^8.9.2"
+  }
+}
