@@ -4,9 +4,14 @@
  */
 #include <napi.h>
 
-// gerbv.h已经自带 extern "C" 包装；glib 2.90 的 gwin32.h 含 C++ 模板，
-// 不能再套一层 extern "C"（会报 template with C linkage）。
+// glib 2.90 的 gwin32.h 含 C++ 模板，必须在 extern "C" 之外先包含一次；
+// 之后 gerbv.h 内的 glib.h 会被 include guard 跳过。
+// 同时让 libintl.h 在 config.h 定义 gettext 宏之前解析（Linux）。
+#include <glib.h>
+
+extern "C" {
 #include "gerbv.h"
+}
 
 #include <cstdio>
 #include <filesystem>

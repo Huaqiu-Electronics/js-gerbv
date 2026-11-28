@@ -47,7 +47,7 @@ const buf = gerbv.exportRs274x(img);
 ```bash
 npm install js-gerbv
 # 或尚未上 npm 时：
-npm install github:Huaqiu-Electronics/js-gerbv#v0.1.1
+npm install github:Huaqiu-Electronics/js-gerbv#v0.1.2
 ```
 
 GitHub Release 资产：`js-gerbv-v*-darwin-arm64.tar.gz`、`js-gerbv-v*-win32-x64.tar.gz`（见 Releases）。
@@ -60,7 +60,7 @@ GitHub Release 资产：`js-gerbv-v*-darwin-arm64.tar.gz`、`js-gerbv-v*-win32-x
 npm run build && npm run smoke   # 产出 prebuilds/darwin-arm64（含捆绑 dylib）
 git add prebuilds/darwin-arm64
 git commit -m "chore: add darwin-arm64 prebuild"
-git tag v0.1.1 && git push origin main --tags   # 触发 release workflow
+git tag v0.1.2 && git push origin main --tags   # 触发 release workflow
 # npm（需登录或仓库 secret NPM_TOKEN）：
 npm publish --access public
 ```
