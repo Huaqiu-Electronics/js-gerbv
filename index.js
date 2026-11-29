@@ -9,6 +9,11 @@
 const fs = require("fs");
 const path = require("path");
 const { addText: drawText } = require("./lib/add-text.js");
+const {
+  sampleSplineFrom,
+  sampleSplineCmd,
+  splineCmd,
+} = require("./lib/spline.js");
 
 function platformKey() {
   return process.platform + "-" + process.arch;
@@ -62,14 +67,43 @@ function seedRectCmds(x, y, w, h) {
   ];
 }
 
-/** 圆形外环：右点起点 + 两段半圆弧 */
-function seedCircleCmds(cx, cy, diam) {
+/** 圆形外环：均匀折线（避免两段半圆弧在接合处留下缺口） */
+function seedCircleCmds(cx, cy, diam, segments) {
   const r = diam / 2;
-  return [
-    { t: "L", x: cx + r, y: cy },
-    { t: "A", cx, cy, x: cx - r, y: cy, cw: false },
-    { t: "A", cx, cy, x: cx + r, y: cy, cw: false },
-  ];
+  const n = Math.max(24, segments || 64);
+  /** @type {{t:string,x:number,y:number}[]} */
+  const cmds = [];
+  for (let i = 0; i < n; i++) {
+    const a = (2 * Math.PI * i) / n;
+    cmds.push({ t: "L", x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+  }
+  return cmds;
+}
+
+/**
+ * 圆环：外环 CCW + 内环 CW，同角桥接成单轮廓（无孔、无三角缝）。
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} d 外径
+ * @param {number} w 环宽
+ * @param {number} [segments]
+ */
+function seedCircleRingCmds(cx, cy, d, w, segments) {
+  const Ro = d / 2;
+  const Ri = Ro - w;
+  const n = Math.max(24, segments || 64);
+  /** @type {{t:string,x:number,y:number}[]} */
+  const cmds = [];
+  for (let i = 0; i <= n; i++) {
+    const a = (2 * Math.PI * i) / n;
+    cmds.push({ t: "L", x: cx + Ro * Math.cos(a), y: cy + Ro * Math.sin(a) });
+  }
+  for (let i = 0; i <= n; i++) {
+    const a = (-2 * Math.PI * i) / n;
+    cmds.push({ t: "L", x: cx + Ri * Math.cos(a), y: cy + Ri * Math.sin(a) });
+  }
+  cmds.push({ t: "L", x: cx + Ro, y: cy });
+  return cmds;
 }
 
 /**
@@ -81,14 +115,34 @@ function seedCircleCmds(cx, cy, diam) {
 function replayContour(native, imageHandle, cmds, clear) {
   if (!cmds.length) return;
   const h = native.createPolygon(imageHandle, !!clear);
+  let curX = 0;
+  let curY = 0;
+  let has = false;
   for (const c of cmds) {
-    if (c.t === "L") native.addPolygonLine(h, c.x, c.y);
-    else if (c.t === "A")
+    if (c.t === "L") {
+      native.addPolygonLine(h, c.x, c.y);
+      curX = c.x;
+      curY = c.y;
+      has = true;
+    } else if (c.t === "A") {
       native.addPolygonArc(h, c.cx, c.cy, c.x, c.y, !!c.cw);
-    else if (c.t === "B2")
+      curX = c.x;
+      curY = c.y;
+    } else if (c.t === "B2") {
       native.addPolygonBezier2(h, c.c1x, c.c1y, c.x, c.y);
-    else if (c.t === "B3")
+      curX = c.x;
+      curY = c.y;
+    } else if (c.t === "B3") {
       native.addPolygonBezier3(h, c.c1x, c.c1y, c.c2x, c.c2y, c.x, c.y);
+      curX = c.x;
+      curY = c.y;
+    } else if (c.t === "S" && has) {
+      for (const p of sampleSplineCmd(curX, curY, c)) {
+        native.addPolygonLine(h, p.x, p.y);
+        curX = p.x;
+        curY = p.y;
+      }
+    }
   }
   native.endPolygon(h);
 }
@@ -114,6 +168,15 @@ function wrapOuter(cmds, extras) {
     },
     addPolygonBezier3(c1x, c1y, c2x, c2y, x, y) {
       cmds.push({ t: "B3", c1x, c1y, c2x, c2y, x, y });
+      return contour;
+    },
+    /**
+     * B 样条边。points 为追加控制点（末点=终点）；控制多边形=[当前, ...points]。
+     * @param {Array<[number,number]|{x:number,y:number}>} points
+     * @param {{ degree?: number, knots?: number[], steps?: number }} [opts]
+     */
+    addPolygonSpline(points, opts) {
+      cmds.push(splineCmd(points, opts));
       return contour;
     },
     createHole: extras.createHole,
@@ -153,6 +216,16 @@ function wrapHole(cmds) {
       cmds.push({ t: "B3", c1x, c1y, c2x, c2y, x, y });
       return hole;
     },
+    /**
+     * B 样条边。points 为追加控制点（末点=终点）；控制多边形=[当前, ...points]。
+     * @param {Array<[number,number]|{x:number,y:number}>} points
+     * @param {{ degree?: number, knots?: number[], steps?: number }} [opts]
+     */
+    addPolygonSpline(points, opts) {
+      ensureOpen("addPolygonSpline");
+      cmds.push(splineCmd(points, opts));
+      return hole;
+    },
     endHole() {
       ended = true;
     },
@@ -166,6 +239,7 @@ function wrapHole(cmds) {
  * @param {object[]} seedOuter 至少含起点
  */
 function wrapRegion(native, imageHandle, seedOuter) {
+  const { fillWithHolesNoLpc } = require("./lib/fill-holes.js");
   const outerCmds = seedOuter.slice();
   /** @type {object[][]} */
   const holes = [];
@@ -187,10 +261,14 @@ function wrapRegion(native, imageHandle, seedOuter) {
     endArea() {
       if (finished) return;
       finished = true;
-      replayContour(native, imageHandle, outerCmds, false);
-      for (const holeCmds of holes) {
-        replayContour(native, imageHandle, holeCmds, true);
+      const draw = (cmds, clear) =>
+        replayContour(native, imageHandle, cmds, !!clear);
+      // 有孔：sanitize 后外环 dark + 孔 %LPC*%（规范推荐；同 G36 多轮廓是并集不能挖空）
+      if (holes.length) {
+        fillWithHolesNoLpc(draw, outerCmds, holes);
+        return;
       }
+      replayContour(native, imageHandle, outerCmds, false);
     },
   });
   return region;
@@ -251,6 +329,21 @@ function wrapPolyline(native, imageHandle, x0, y0, width) {
       curY = y;
       return pl;
     },
+    /**
+     * B 样条描边。points 为追加控制点（末点=终点）；控制多边形=[当前, ...points]。
+     * @param {Array<[number,number]|{x:number,y:number}>} points
+     * @param {{ degree?: number, knots?: number[], steps?: number }} [opts]
+     */
+    addPolylineSpline(points, opts) {
+      ensureOpen("addPolylineSpline");
+      const samples = sampleSplineFrom(curX, curY, points, opts);
+      for (const p of samples) {
+        native.addLine(imageHandle, curX, curY, p.x, p.y, width);
+        curX = p.x;
+        curY = p.y;
+      }
+      return pl;
+    },
     endPolyline() {
       finished = true;
     },
@@ -306,6 +399,20 @@ function wrapImage(native, handle, layerOpts) {
       replayContour(native, handle, cmds || [], !!clear);
       return img;
     },
+    /**
+     * 外环+孔填色（dark + %LPC*%；供 TTF 文字等使用）。
+     * @param {object[]} outerCmds
+     * @param {object[][]} holeCmdsList
+     */
+    __fillWithHoles(outerCmds, holeCmdsList) {
+      const { fillWithHolesNoLpc: fill } = require("./lib/fill-holes.js");
+      fill(
+        (cmds, clear) => replayContour(native, handle, cmds || [], !!clear),
+        outerCmds || [],
+        holeCmdsList || []
+      );
+      return img;
+    },
     addLine(x1, y1, x2, y2, width) {
       native.addLine(handle, x1, y1, x2, y2, width);
       return img;
@@ -333,10 +440,18 @@ function wrapImage(native, handle, layerOpts) {
       return wrapRegion(native, handle, seedCircleCmds(cx, cy, diam));
     },
     addCircleRing(cx, cy, d, w) {
-      const region = wrapRegion(native, handle, seedCircleCmds(cx, cy, d));
-      const holeD = d - 2 * w;
-      if (w > 0 && holeD > 0) region.addCircleHole(cx, cy, holeD);
-      region.endArea();
+      if (!(typeof d === "number" && d > 0)) return img;
+      if (!(typeof w === "number" && w > 0) || w >= d / 2) {
+        wrapRegion(native, handle, seedCircleCmds(cx, cy, d)).endArea();
+        return img;
+      }
+      // 中径圆孔径描边（两段半圆）：无 G36/LPC，避免折线闭合缝与三角细缝
+      const r = d / 2 - w / 2;
+      const x0 = cx + r;
+      const y0 = cy;
+      const x1 = cx - r;
+      native.addArc(handle, cx, cy, x0, y0, x1, y0, w, false);
+      native.addArc(handle, cx, cy, x1, y0, x0, y0, w, false);
       return img;
     },
     /** @param {number} x @param {number} y */
@@ -362,8 +477,8 @@ function wrapImage(native, handle, layerOpts) {
      *   align?: 'left'|'center'|'right',
      *   valign?: 'baseline'|'bottom'|'center'|'top',
      *   angle?: number, letterSpacing?: number, lineGap?: number,
-     *   fontFile?: string
-     * }} [textOpts]  fontFile 为 TTF/OTF 时走 opentype（可中文）；默认 Hershey
+     *   fontFile?: string|boolean
+     * }} [textOpts]  fontFile:"system"/路径；非 ASCII 可省略并自动系统字体；ASCII 默认 Hershey
      */
     addText(x, y, text, textOpts) {
       return drawText(img, x, y, text, textOpts);

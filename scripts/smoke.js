@@ -24,6 +24,14 @@ img.setNetColor("#00ff00");
 const pl = img.createPolyline(0, 0, 0.25);
 pl.addPolylineLine(12.7, 0);
 pl.addPolylineArc(6.35, 0, 6.35, 6.35, false);
+pl.addPolylineSpline(
+  [
+    [8, 8],
+    [10, 4],
+    [12, 6],
+  ],
+  { degree: 3, steps: 16 }
+);
 pl.endPolyline();
 
 img.setNetColor(null);
@@ -39,6 +47,30 @@ hole.addPolygonArc(3.8, 3.8, 5.0, 2.5, false);
 hole.addPolygonBezier2(4.5, 5.5, 2.5, 5.0);
 hole.endHole();
 
+const poly2 = img.createPolygon(48, 0);
+poly2.addPolygonLine(58, 0);
+poly2.addPolygonSpline(
+  [
+    [60, 3],
+    [58, 6],
+    [48, 6],
+  ],
+  { degree: 3 }
+);
+poly2.addPolygonLine(48, 0);
+const hole2 = poly2.createHole(50, 2);
+hole2.addPolygonSpline(
+  [
+    [54, 1.5],
+    [55, 4],
+    [51, 4.5],
+    [50, 2],
+  ],
+  { degree: 3, steps: 20 }
+);
+hole2.endHole();
+poly2.endArea();
+
 poly.addCircleHole(9, 6, 2);
 poly.endArea();
 
@@ -51,6 +83,7 @@ img.addText(0, 14, "ABC\n123", {
   align: "left",
   angle: 15,
 });
+img.addText(20, 14, "中文", { height: 2, fontFile: "system" });
 
 const buf = img.exportRs274x();
 if (!buf || buf.length < 32) {
@@ -58,9 +91,110 @@ if (!buf || buf.length < 32) {
   process.exit(1);
 }
 const text = buf.toString("utf8");
-if (!text.includes("G36") || !text.includes("LPC") || !text.includes("MOIN")) {
-  console.error("missing G36/LPC/MOIN");
+// 带孔：sanitize 后 H/V cut-in 单轮廓挖空（不依赖 LPC；兼容 onlinegerberviewer）
+if (!text.includes("G36") || !text.includes("MOIN")) {
+  console.error("missing G36/MOIN");
   process.exit(2);
+}
+{
+  // 单孔矩形：cut-in → 1x G36、无 %LPC*%
+  const one = gerbv.createImage({ unit: "mm", precision: 6 });
+  one.addRect(5, 5, 10, 8).addCircleHole(10, 9, 3).endArea();
+  const ot = one.exportRs274x().toString("utf8");
+  const nG36 = (ot.match(/G36\*/g) || []).length;
+  if (nG36 !== 1) {
+    console.error("holed rect expected 1x G36 (cut-in), got", nG36);
+    process.exit(27);
+  }
+  if (ot.includes("%LPC*%")) {
+    console.error("holed rect should use cut-in, not %LPC*%");
+    process.exit(28);
+  }
+}
+// 圆环：两段半圆孔径描边，不应再为环本身增加折线 G36 挖孔
+{
+  const ringOnly = gerbv.createImage({ unit: "mm", precision: 6 });
+  ringOnly.addCircleRing(0, 0, 10, 1);
+  const rt = ringOnly.exportRs274x().toString("utf8");
+  if (rt.includes("%LPC*%") || rt.includes("G36")) {
+    console.error("addCircleRing must be stroke-only (no G36/LPC)", rt.slice(0, 200));
+    process.exit(25);
+  }
+  if (!(rt.includes("G02") || rt.includes("G03"))) {
+    console.error("addCircleRing expected G02/G03 arcs");
+    process.exit(26);
+  }
+}
+
+// 挖孔关系：在外丢弃 / 部分相交裁剪 / 全在内保留 — 禁止越界 clear「负负得正」
+{
+  const { sanitizeHoles } = require("../lib/fill-holes.js");
+  const outer = [
+    { x: 0, y: 0 },
+    { x: 10, y: 0 },
+    { x: 10, y: 10 },
+    { x: 0, y: 10 },
+  ];
+  const inside = [
+    { x: 2, y: 2 },
+    { x: 4, y: 2 },
+    { x: 4, y: 4 },
+    { x: 2, y: 4 },
+  ];
+  const outside = [
+    { x: 20, y: 20 },
+    { x: 22, y: 20 },
+    { x: 22, y: 22 },
+    { x: 20, y: 22 },
+  ];
+  // 压边：一半在外
+  const partial = [
+    { x: 8, y: 4 },
+    { x: 12, y: 4 },
+    { x: 12, y: 6 },
+    { x: 8, y: 6 },
+  ];
+  const sIn = sanitizeHoles(outer, [inside]);
+  const sOut = sanitizeHoles(outer, [outside]);
+  const sPart = sanitizeHoles(outer, [partial]);
+  if (sIn.length !== 1) {
+    console.error("sanitize: inside hole should keep 1 ring", sIn.length);
+    process.exit(20);
+  }
+  if (sOut.length !== 0) {
+    console.error("sanitize: outside hole should drop", sOut.length);
+    process.exit(21);
+  }
+  if (sPart.length < 1) {
+    console.error("sanitize: partial hole should clip to >=1 ring", sPart.length);
+    process.exit(22);
+  }
+  // 裁剪后顶点应大致落在 x<=10
+  for (const ring of sPart) {
+    for (const p of ring) {
+      if (p.x > 10.01) {
+        console.error("sanitize: clipped hole still outside", p);
+        process.exit(23);
+      }
+    }
+  }
+
+  // 集成：外环旁的越界孔不得产生 LPC，且不应掏空邻近 copper
+  const imgH = gerbv.createImage({ unit: "inch" });
+  const a = imgH.createPolygon(0, 0);
+  a.addPolygonLine(1, 0).addPolygonLine(1, 1).addPolygonLine(0, 1);
+  const bad = a.createHole(2, 0.2); // 完全在外
+  bad.addPolygonLine(3, 0.2).addPolygonLine(3, 0.8).addPolygonLine(2, 0.8).endHole();
+  a.endArea();
+  const near = imgH.createPolygon(1.2, 0);
+  near.addPolygonLine(2.2, 0).addPolygonLine(2.2, 1).addPolygonLine(1.2, 1);
+  near.endArea();
+  const gbr = imgH.exportRs274x().toString("utf8");
+  // 外环旁越界孔已丢弃 → 整图不应有 LPC（邻块也无孔）
+  if (gbr.includes("%LPC*%")) {
+    console.error("outside hole must not emit LPC");
+    process.exit(24);
+  }
 }
 img.setLayerColor("#00aaff");
 const png = img.exportPng({

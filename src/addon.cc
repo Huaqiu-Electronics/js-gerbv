@@ -112,18 +112,37 @@ gerbv_net_t* LastNet(gerbv_image_t* image) {
   return n;
 }
 
+/** 取最后一个有意义坐标（跳过 G36/G37 标记 net，它们常为 0,0）。 */
+void LastPenPosition(gerbv_image_t* image, double* x, double* y) {
+  *x = 0;
+  *y = 0;
+  for (gerbv_net_t* n = image->netlist; n; n = n->next) {
+    if (n->interpolation == GERBV_INTERPOLATION_PAREA_START ||
+        n->interpolation == GERBV_INTERPOLATION_PAREA_END) {
+      continue;
+    }
+    *x = n->stop_x;
+    *y = n->stop_y;
+  }
+}
+
 /** 切换到指定 polarity 的 layer，并挂一个继承该 layer 的净空 net，供后续 create_* 继承。 */
 gerbv_layer_t* EnsurePolarity(gerbv_image_t* image, gerbv_polarity_t pol) {
   gerbv_net_t* current = LastNet(image);
   if (!current || !current->layer) return nullptr;
   if (current->layer->polarity == pol) return current->layer;
+  // 保持当前坐标，禁止跳到 (0,0)——否则导出 G01X0Y0D02 易在查看器留下伪缝
+  // PAREA_END 由 g_new0 产生，stop 常为 0，必须回看上一笔真实坐标
+  double x = 0;
+  double y = 0;
+  LastPenPosition(image, &x, &y);
   gerbv_layer_t* layer = gerbv_image_return_new_layer(current->layer);
   layer->polarity = pol;
   current = gerber_create_new_net(current, layer, nullptr);
   current->interpolation = GERBV_INTERPOLATION_LINEARx1;
   current->aperture_state = GERBV_APERTURE_STATE_OFF;
-  current->start_x = current->stop_x = 0;
-  current->start_y = current->stop_y = 0;
+  current->start_x = current->stop_x = x;
+  current->start_y = current->stop_y = y;
   return layer;
 }
 
@@ -257,8 +276,6 @@ Napi::Value AddArc(const Napi::CallbackInfo& info) {
   currentNet->cirseg->cp_y = cy;
   currentNet->cirseg->width = r;
   currentNet->cirseg->height = r;
-  currentNet->cirseg->angle1 = a0;
-  currentNet->cirseg->angle2 = a1;
 
   double angleDiff = a1 - a0;
   if (clockwise) {
@@ -268,6 +285,9 @@ Napi::Value AddArc(const Napi::CallbackInfo& info) {
     while (angleDiff < 0) angleDiff += 360.0;
     if (angleDiff == 0) angleDiff = 360.0;
   }
+  // 整圆：angle2 = angle1 ± 360，避免栅格化把 start==end 当成零弧
+  currentNet->cirseg->angle1 = a0;
+  currentNet->cirseg->angle2 = a0 + angleDiff;
   const int steps = std::max(1, static_cast<int>(std::fabs(angleDiff)));
   for (int i = 0; i <= steps; i++) {
     const double a = (a0 + (angleDiff * i) / steps) * (3.14159265358979323846 / 180.0);
@@ -607,6 +627,51 @@ Napi::Value AddPolygonBezier3(const Napi::CallbackInfo& info) {
   return env.Undefined();
 }
 
+/**
+ * addPolygonContour(polygon, x, y) — 同一 G36 内开启新轮廓（D02 跳刀）。
+ * RS-274X even-odd：外环+内环同区即可挖孔，无需 %LPC*%。
+ */
+Napi::Value AddPolygonContour(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 3) {
+    Napi::TypeError::New(env, "addPolygonContour(polygon, x, y)")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  auto* p = UnwrapPoly(info[0]);
+  if (!p || !p->image) {
+    Napi::Error::New(env, "invalid polygon").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  if (p->finished) {
+    Napi::Error::New(env, "polygon already ended").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  const double x = ToInch(p, info[1].As<Napi::Number>().DoubleValue());
+  const double y = ToInch(p, info[2].As<Napi::Number>().DoubleValue());
+  if (!p->hasPoint) {
+    if (!PolyEnsureStart(p, x, y, env)) return env.Undefined();
+    if (p->owner) SyncNetColors(p->owner);
+    return env.Undefined();
+  }
+  // 先闭合当前轮廓
+  if (std::fabs(p->curX - p->startX) > 1e-9 || std::fabs(p->curY - p->startY) > 1e-9) {
+    PolyAppendLine(p, p->startX, p->startY, true);
+  }
+  gerbv_net_t* currentNet = LastNet(p->image);
+  currentNet = gerber_create_new_net(currentNet, p->layer, nullptr);
+  currentNet->interpolation = GERBV_INTERPOLATION_LINEARx1;
+  currentNet->aperture_state = GERBV_APERTURE_STATE_OFF;
+  currentNet->start_x = p->curX;
+  currentNet->start_y = p->curY;
+  currentNet->stop_x = x;
+  currentNet->stop_y = y;
+  p->startX = p->curX = x;
+  p->startY = p->curY = y;
+  if (p->owner) SyncNetColors(p->owner);
+  return env.Undefined();
+}
+
 /** endPolygon(polygon) — 自动闭合并写 G37 */
 Napi::Value EndPolygon(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
@@ -628,8 +693,13 @@ Napi::Value EndPolygon(const Napi::CallbackInfo& info) {
     PolyAppendLine(p, p->startX, p->startY, true);
   }
   gerbv_net_t* currentNet = LastNet(p->image);
+  const double endX = currentNet ? currentNet->stop_x : p->curX;
+  const double endY = currentNet ? currentNet->stop_y : p->curY;
   currentNet = gerber_create_new_net(currentNet, p->layer, nullptr);
   currentNet->interpolation = GERBV_INTERPOLATION_PAREA_END;
+  // 继承闭合点，避免后续 EnsurePolarity 读到 (0,0)
+  currentNet->start_x = currentNet->stop_x = endX;
+  currentNet->start_y = currentNet->stop_y = endY;
   p->finished = true;
   if (p->owner) SyncNetColors(p->owner);
   return env.Undefined();
@@ -1173,6 +1243,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("addPolygonArc", Napi::Function::New(env, AddPolygonArc));
   exports.Set("addPolygonBezier2", Napi::Function::New(env, AddPolygonBezier2));
   exports.Set("addPolygonBezier3", Napi::Function::New(env, AddPolygonBezier3));
+  exports.Set("addPolygonContour", Napi::Function::New(env, AddPolygonContour));
   exports.Set("endPolygon", Napi::Function::New(env, EndPolygon));
   exports.Set("setLayerColor", Napi::Function::New(env, SetLayerColor));
   exports.Set("setObjectColor", Napi::Function::New(env, SetObjectColor));

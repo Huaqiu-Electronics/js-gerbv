@@ -44,6 +44,7 @@ const img = gerbv.createImage({ unit: "mm", precision: 6 });
 const pl = img.createPolyline(0, 0, 0.25);
 pl.addPolylineLine(12.7, 0);
 pl.addPolylineArc(6.35, 0, 6.35, 6.35, false);
+pl.addPolylineSpline([[8, 8], [10, 4], [12, 6]], { degree: 3 });
 pl.endPolyline();
 
 // 区域：起点在 createPolygon；add* 只给下一点
@@ -54,7 +55,7 @@ poly.addPolygonBezier2(6.35, 15, 0, 12.7);
 
 const hole = poly.createHole(3, 3); // 起点在 createHole
 hole.addPolygonArc(5, 5, 7, 3, false);
-hole.addPolygonBezier2(5.5, 7, 3, 6);
+hole.addPolygonSpline([[5.5, 7], [4, 6], [3, 3]], { degree: 3 });
 hole.endHole();
 
 poly.addCircleHole(9, 6, 2);
@@ -64,11 +65,9 @@ img.addRect(15, 0, 10, 8).addCircleHole(20, 4, 2.5).endArea();
 img.addCircle(30, 4, 6).endArea();
 img.addCircleRing(40, 4, 8, 1.5);
 img.addText(0, 12, "SILK", { height: 2, strokeWidth: 0.2 });
-// 中文等：传入 TTF/OTF（非 TTC）；孔洞用 %LPC*%
-img.addText(0, 8, "中文", {
-  height: 2,
-  fontFile: "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-});
+// 中文：fontFile:"system"（或省略）用系统默认 TTF/OTF；也可传具体路径
+img.addText(0, 8, "中文", { height: 2, fontFile: "system" });
+// createPolygon + createHole：H/V cut-in 单轮廓挖空（兼容忽略 LPC 的在线查看器）
 
 img.setLayerColor("#c9a227");
 img.setObjectColor("#ff4d4f"); // 对象色
@@ -96,7 +95,15 @@ const multi = doc.exportPng({ dpi: 150, region: { minX: 0, minY: 0, maxX: 50, ma
 
 `createPolygon` / `createHole` / `createPolyline` 均带**起点**；后续 `add*` 只传下一点/终点。
 
-示例：`examples/example.js`、`examples/example.py`；hqpcb-lite 工程见 `PCB_V5/lite/samples/demo_gerbv_png.py`。
+示例：
+
+```bash
+node examples/example.js          # 或 python3 examples/example.py
+# → examples/out/
+#   demo / shapes / holes / strokes / text / multi / drill  （.gbr|.png|.exc）
+```
+
+hqpcb-lite 工程另见 `PCB_V5/lite/samples/demo_gerbv_png.py`。
 
 | API | 说明 |
 |-----|------|
@@ -106,11 +113,12 @@ const multi = doc.exportPng({ dpi: 150, region: { minX: 0, minY: 0, maxX: 50, ma
 | `img.setLayerColor` / `setColor` | 层默认色 |
 | `img.setObjectColor(c\|null)` | 对象色 |
 | `img.setNetColor(c\|null)` | 网络色（最高优先） |
-| `img.addText(x,y,text,opts?)` | 矢量文字；默认 Hershey；`fontFile` 为 TTF/OTF 时可中文；`height`/`strokeWidth`/`align`/`angle`/`\\n` |
+| `img.addText(x,y,text,opts?)` | 矢量文字；ASCII 默认 Hershey；`fontFile:"system"`/路径或非 ASCII 自动系统字体；`height`/`angle`/`\\n` |
 | `img.createPolyline(x,y,w)` | 多段线起点 + 线宽 |
 | `pl.addPolylineLine(x,y)` | 直线到点 |
 | `pl.addPolylineArc(cx,cy,x,y,cw?)` | 圆弧到点 |
 | `pl.addPolylineBezier2/3(...)` | 贝塞尔到点 |
+| `pl.addPolylineSpline(points, opts?)` | B 样条到点；`points` 末点为终点；`degree`/`steps`/`knots` |
 | `pl.endPolyline()` | 结束多段线 |
 | `img.addLine` / `addArc` / `addBezier2/3` | 单段描边（完整起止） |
 | `img.addFlashCircle(x,y,d)` | 光圈 flash |
@@ -119,6 +127,7 @@ const multi = doc.exportPng({ dpi: 150, region: { minX: 0, minY: 0, maxX: 50, ma
 | `img.createPolygon(x,y)` | region 起点 |
 | `poly/hole.addPolygonLine(x,y)` | 直线到点 |
 | `poly/hole.addPolygonArc` / `Bezier2/3` | 弧/贝塞尔到点 |
+| `poly/hole.addPolygonSpline(points, opts?)` | B 样条边（同 polyline） |
 | `poly.createHole(x,y)` / `hole.endHole()` | 任意轮廓孔 |
 | `poly.addCircleHole(cx,cy,d)` | 整圆孔 |
 | `poly.endArea()` | 写出外环 + 孔 |

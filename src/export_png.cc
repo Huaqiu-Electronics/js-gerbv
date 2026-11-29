@@ -89,9 +89,13 @@ void StrokeArc(cairo_t* cr, const gerbv_net_t* net, double w) {
     StrokeLine(cr, net->start_x, net->start_y, net->stop_x, net->stop_y, w);
     return;
   }
-  const double a0 = net->cirseg->angle1 * (M_PI / 180.0);
-  const double a1 = net->cirseg->angle2 * (M_PI / 180.0);
+  double a0 = net->cirseg->angle1 * (M_PI / 180.0);
+  double a1 = net->cirseg->angle2 * (M_PI / 180.0);
   const bool cw = net->interpolation == GERBV_INTERPOLATION_CW_CIRCULAR;
+  // start==end 表示整圆；cairo_arc(a,a) 为空路径，需显式 ±2π
+  if (std::fabs(a0 - a1) < 1e-12) {
+    a1 = cw ? a0 - 2 * M_PI : a0 + 2 * M_PI;
+  }
   cairo_set_line_width(cr, w);
   cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
   if (cw) cairo_arc_negative(cr, cx, cy, r, a0, a1);
@@ -99,14 +103,48 @@ void StrokeArc(cairo_t* cr, const gerbv_net_t* net, double w) {
   cairo_stroke(cr);
 }
 
+void AppendPolyArcPts(
+    std::vector<std::pair<double, double>>* pts, const gerbv_net_t* net
+) {
+  if (!net->cirseg) {
+    pts->emplace_back(net->stop_x, net->stop_y);
+    return;
+  }
+  const double cx = net->cirseg->cp_x;
+  const double cy = net->cirseg->cp_y;
+  const double r = net->cirseg->width;
+  double a0 = net->cirseg->angle1;
+  double a1 = net->cirseg->angle2;
+  double diff = a1 - a0;
+  const bool cw = net->interpolation == GERBV_INTERPOLATION_CW_CIRCULAR;
+  if (cw) {
+    while (diff > 0) diff -= 360;
+    if (diff == 0) diff = -360;
+  } else {
+    while (diff < 0) diff += 360;
+    if (diff == 0) diff = 360;
+  }
+  const int steps = std::max(1, static_cast<int>(std::fabs(diff)));
+  for (int i = 1; i <= steps; i++) {
+    const double a = (a0 + diff * i / steps) * (M_PI / 180.0);
+    pts->emplace_back(cx + r * std::cos(a), cy + r * std::sin(a));
+  }
+}
+
 void RenderNets(
     cairo_t* cr, gerbv_image_t* image, const GerbvPngRgba* netColors, size_t netColorCount,
     const GerbvPngRgba& defaultFg
 ) {
   bool inPoly = false;
+  std::vector<std::vector<std::pair<double, double>>> polyContours;
   std::vector<std::pair<double, double>> polyPts;
   GerbvPngRgba polyFg = defaultFg;
   size_t netIndex = 0;
+
+  auto flushContour = [&]() {
+    if (polyPts.size() >= 3) polyContours.push_back(polyPts);
+    polyPts.clear();
+  };
 
   for (gerbv_net_t* net = image->netlist; net; net = net->next, ++netIndex) {
     const bool clear = IsClear(net);
@@ -114,57 +152,47 @@ void RenderNets(
 
     if (net->interpolation == GERBV_INTERPOLATION_PAREA_START) {
       inPoly = true;
+      polyContours.clear();
       polyPts.clear();
       polyFg = fg;
       continue;
     }
     if (net->interpolation == GERBV_INTERPOLATION_PAREA_END) {
-      if (polyPts.size() >= 3) {
+      flushContour();
+      if (!polyContours.empty()) {
         ApplyPolarity(cr, clear, polyFg);
         cairo_new_path(cr);
-        cairo_move_to(cr, polyPts[0].first, polyPts[0].second);
-        for (size_t i = 1; i < polyPts.size(); i++) {
-          cairo_line_to(cr, polyPts[i].first, polyPts[i].second);
+        // RS-274X 区域填充为 even-odd：同 G36 多轮廓即挖孔
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+        for (const auto& contour : polyContours) {
+          cairo_move_to(cr, contour[0].first, contour[0].second);
+          for (size_t i = 1; i < contour.size(); i++) {
+            cairo_line_to(cr, contour[i].first, contour[i].second);
+          }
+          cairo_close_path(cr);
         }
-        cairo_close_path(cr);
         cairo_fill(cr);
       }
       inPoly = false;
+      polyContours.clear();
       polyPts.clear();
       continue;
     }
 
     if (inPoly) {
-      if (net->aperture_state == GERBV_APERTURE_STATE_OFF ||
-          net->interpolation == GERBV_INTERPOLATION_LINEARx1 ||
+      if (net->aperture_state == GERBV_APERTURE_STATE_OFF) {
+        // D02：新轮廓起点（多轮廓挖孔）
+        if (!polyPts.empty()) flushContour();
+        polyPts.emplace_back(net->stop_x, net->stop_y);
+        continue;
+      }
+      if (net->interpolation == GERBV_INTERPOLATION_LINEARx1 ||
           net->interpolation == GERBV_INTERPOLATION_CW_CIRCULAR ||
           net->interpolation == GERBV_INTERPOLATION_CCW_CIRCULAR) {
         if (polyPts.empty()) polyPts.emplace_back(net->start_x, net->start_y);
         if (net->interpolation == GERBV_INTERPOLATION_CW_CIRCULAR ||
             net->interpolation == GERBV_INTERPOLATION_CCW_CIRCULAR) {
-          if (net->cirseg) {
-            const double cx = net->cirseg->cp_x;
-            const double cy = net->cirseg->cp_y;
-            const double r = net->cirseg->width;
-            double a0 = net->cirseg->angle1;
-            double a1 = net->cirseg->angle2;
-            double diff = a1 - a0;
-            const bool cw = net->interpolation == GERBV_INTERPOLATION_CW_CIRCULAR;
-            if (cw) {
-              while (diff > 0) diff -= 360;
-              if (diff == 0) diff = -360;
-            } else {
-              while (diff < 0) diff += 360;
-              if (diff == 0) diff = 360;
-            }
-            const int steps = std::max(1, static_cast<int>(std::fabs(diff)));
-            for (int i = 1; i <= steps; i++) {
-              const double a = (a0 + diff * i / steps) * (M_PI / 180.0);
-              polyPts.emplace_back(cx + r * std::cos(a), cy + r * std::sin(a));
-            }
-          } else {
-            polyPts.emplace_back(net->stop_x, net->stop_y);
-          }
+          AppendPolyArcPts(&polyPts, net);
         } else {
           polyPts.emplace_back(net->stop_x, net->stop_y);
         }
