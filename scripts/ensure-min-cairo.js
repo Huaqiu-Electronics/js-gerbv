@@ -40,6 +40,8 @@ const CAIRO_URL =
   `https://cairographics.org/releases/cairo-${CAIRO_VER}.tar.xz`;
 
 function run(cmd, args, opts = {}) {
+  // MSYS2 原生工具（tar/meson）会把反斜杠当转义符，统一成正斜杠
+  args = args.map((a) => (typeof a === "string" ? a.replace(/\\/g, "/") : a));
   console.log("+", cmd, args.join(" "));
   const r = spawnSync(cmd, args, {
     stdio: "inherit",
@@ -47,7 +49,7 @@ function run(cmd, args, opts = {}) {
     env: { ...process.env, ...opts.env },
     cwd: opts.cwd || root,
   });
-  if (r.status !== 0) {
+  if (r.status !== 0 && !opts.allowFail) {
     process.exit(r.status == null ? 1 : r.status);
   }
 }
@@ -66,6 +68,7 @@ function findMeson() {
   const w = which("meson");
   if (w) return w;
   const candidates = [
+    path.join(process.env.MSYS2_ROOT || "C:/msys64", "mingw64", "bin", "meson.exe"),
     path.join(os.homedir(), "Library/Python/3.9/bin/meson"),
     path.join(os.homedir(), "Library/Python/3.10/bin/meson"),
     path.join(os.homedir(), "Library/Python/3.11/bin/meson"),
@@ -175,10 +178,14 @@ function resolveArchive(kind, ver, preferredName, url) {
 
 function extract(archive, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
+  // Windows 盘符里的冒号会被 GNU tar 当成远程主机，必须 --force-local
+  const forceLocal = process.platform === "win32" ? ["--force-local"] : [];
+  // Windows 无法建符号链接（CI 配置里的软链），忽略这类 tar 报错即可。
+  const opts = process.platform === "win32" ? { allowFail: true } : {};
   if (archive.endsWith(".tar.xz")) {
-    run("tar", ["-xJf", archive, "-C", destDir]);
+    run("tar", [...forceLocal, "-xJf", archive, "-C", destDir], opts);
   } else {
-    run("tar", ["-xzf", archive, "-C", destDir]);
+    run("tar", [...forceLocal, "-xzf", archive, "-C", destDir], opts);
   }
 }
 
@@ -195,6 +202,21 @@ function pkgConfigPathJoin(dir) {
   return prev ? dir + path.delimiter + prev : dir;
 }
 
+/** Windows: 把 MSYS2 mingw64 工具链放到 PATH/PKG_CONFIG_PATH 前面。 */
+function setupWindowsEnv() {
+  if (process.platform !== "win32") return;
+  const msys2 = process.env.MSYS2_ROOT || "C:/msys64";
+  const bins = [
+    path.join(msys2, "mingw64", "bin"),
+    path.join(msys2, "usr", "bin"),
+  ];
+  process.env.PATH = bins.concat([process.env.PATH || ""]).join(path.delimiter);
+  const pc = path.join(msys2, "mingw64", "lib", "pkgconfig");
+  if (fs.existsSync(pc)) {
+    process.env.PKG_CONFIG_PATH = pkgConfigPathJoin(pc);
+  }
+}
+
 function main() {
   if (process.env.MIN_CAIRO_SKIP === "1") {
     console.log("MIN_CAIRO_SKIP=1 — skip min cairo");
@@ -209,12 +231,7 @@ function main() {
     return;
   }
 
-  if (process.platform === "win32") {
-    console.warn(
-      "warn: min-cairo static build not automated on Windows; using system cairo"
-    );
-    return;
-  }
+  setupWindowsEnv();
 
   const meson = findMeson();
   const ninja = which("ninja");
@@ -257,6 +274,12 @@ function main() {
   }
   if (!fs.existsSync(path.join(cairoSrc, "meson.build"))) {
     extract(cairoTar, srcRoot);
+  }
+  for (const src of [pixmanSrc, cairoSrc]) {
+    if (!fs.existsSync(path.join(src, "meson.build"))) {
+      console.error("error: source extraction failed:", src);
+      process.exit(1);
+    }
   }
 
   const { cmd: mesonBin, prefix: mesonPrefix } = mesonCmd(meson);
@@ -380,6 +403,7 @@ function main() {
   } else {
     cairoOpts.push("-Dquartz=disabled");
   }
+  // Windows 的 win32/dwrite 后端随平台自动启用；dwrite 是系统 DLL，无需打包。
 
   // lzo.pc often adds -I.../include/lzo，但头文件是 <lzo/lzoconf.h>，需父目录
   const lzoIncCandidates = [

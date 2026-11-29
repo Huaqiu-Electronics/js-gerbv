@@ -49,7 +49,9 @@ if(EXISTS "${MIN_CAIRO_PREFIX}/lib/libcairo.a")
     "/usr/lib/x86_64-linux-gnu/libpng16.a"
     "/usr/lib/aarch64-linux-gnu/libpng16.a"
     "/usr/lib64/libpng16.a"
-    "/usr/lib/libpng16.a")
+    "/usr/lib/libpng16.a"
+    "$ENV{MSYS2_ROOT}/mingw64/lib/libpng16.a"
+    "C:/msys64/mingw64/lib/libpng16.a")
   set(MIN_PNG_LIB "")
   foreach(_p ${_png_static_candidates})
     if(EXISTS "${_p}")
@@ -60,7 +62,16 @@ if(EXISTS "${MIN_CAIRO_PREFIX}/lib/libcairo.a")
   if(NOT MIN_PNG_LIB)
     find_library(MIN_PNG_LIB NAMES png16 png libpng16)
   endif()
-  find_library(MIN_Z_LIB NAMES z zlib)
+  set(MIN_Z_LIB "")
+  foreach(_p "$ENV{MSYS2_ROOT}/mingw64/lib/libz.a" "C:/msys64/mingw64/lib/libz.a")
+    if(EXISTS "${_p}")
+      set(MIN_Z_LIB "${_p}")
+      break()
+    endif()
+  endforeach()
+  if(NOT MIN_Z_LIB)
+    find_library(MIN_Z_LIB NAMES z zlib)
+  endif()
   if(EXISTS "${MIN_CAIRO_INCLUDE_DIR}/cairo.h" AND EXISTS "${MIN_PIXMAN_LIB}")
     add_library(PkgConfig::CAIRO INTERFACE IMPORTED)
     set(_min_cairo_libs "${MIN_CAIRO_LIB};${MIN_PIXMAN_LIB}")
@@ -78,6 +89,9 @@ if(EXISTS "${MIN_CAIRO_PREFIX}/lib/libcairo.a")
         "-framework CoreGraphics"
         "-framework CoreText"
         "-framework ImageIO")
+    elseif(WIN32)
+      # cairo 的 GDI 合成器用 AlphaBlend（在 msimg32.dll）
+      list(APPEND _min_cairo_libs msimg32)
     endif()
     set_target_properties(PkgConfig::CAIRO PROPERTIES
       INTERFACE_INCLUDE_DIRECTORIES "${MIN_CAIRO_INCLUDE_DIR}"
@@ -206,6 +220,9 @@ target_include_directories(gerbv_node PRIVATE
   ${_NAPI_INC}
 )
 target_compile_definitions(gerbv_node PRIVATE NAPI_VERSION=8 HAVE_CONFIG_H RENDER_USING_GDK)
+if(GERBV_CAIRO_STATIC AND WIN32)
+  target_compile_definitions(gerbv_node PRIVATE CAIRO_WIN32_STATIC_BUILD)
+endif()
 target_link_libraries(gerbv_node PRIVATE gerbv_core PkgConfig::CAIRO)
 if(APPLE)
   target_link_options(gerbv_node PRIVATE -undefined dynamic_lookup)

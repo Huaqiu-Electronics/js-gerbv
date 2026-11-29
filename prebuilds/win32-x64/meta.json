@@ -2,8 +2,8 @@
   "platform": "win32",
   "arch": "x64",
   "key": "win32-x64",
-  "node": "v24.16.0",
+  "node": "v24.22.1",
   "modules": "137",
   "napi": "10",
-  "packedAt": "2026-11-29T05:29:11.861Z"
+  "packedAt": "2026-11-29T06:48:48.609Z"
 }

@@ -64,15 +64,11 @@ function copyWinRuntimeDlls() {
     "iconv-2.dll",
     "ffi-8.dll",
     "zlib1.dll",
-    // MSYS2 mingw64 names
+    // MSYS2 mingw64 names（只保留必要项，其余由依赖遍历自动解析）
     "libglib-2.0-0.dll",
-    "libgobject-2.0-0.dll",
-    "libgio-2.0-0.dll",
-    "libgmodule-2.0-0.dll",
     "libintl-8.dll",
     "libpcre2-8-0.dll",
     "libiconv-2.dll",
-    "libffi-8.dll",
     "libstdc++-6.dll",
     "libgcc_s_seh-1.dll",
     "libwinpthread-1.dll",

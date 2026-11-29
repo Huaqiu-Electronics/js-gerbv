@@ -23,7 +23,7 @@ index.js                                      # 按平台加载
 |------|------|
 | macOS | `brew install glib pkg-config cmake ninja meson libpng`；Node ≥ 20 |
 | Linux | `libglib2.0-dev pkg-config cmake ninja-build meson libpng-dev` |
-| Windows | CMake + vcpkg `glib`/`cairo`（设 `VCPKG_ROOT`），或 MSYS2 mingw64 |
+| Windows | MSYS2 mingw64（`glib2`/`pkgconf`/`gcc`/`meson`/`ninja`；自动检测 `C:/msys64`），或 CMake + vcpkg `glib`/`cairo`（设 `VCPKG_ROOT`） |
 
 ```bash
 npm install
@@ -31,7 +31,7 @@ npm run build    # ensure-gerbv → ensure-min-cairo → cmake → pack prebuild
 npm run smoke
 ```
 
-`ensure-min-cairo` 会编**精简静态 Cairo**（仅 image+png，无 X11/fontconfig），prebuild 运行时只带 glib/intl/pcre2（darwin-x64 交叉另含 libiconv；Windows 仍可走系统/vcpkg cairo）。跳过：`MIN_CAIRO_SKIP=1`。
+`ensure-min-cairo` 会编**精简静态 Cairo**（仅 image+png，无 X11/fontconfig）；Windows 上同样会把 cairo/pixman/png/zlib 静态链进 `.node`，prebuild 运行时只带 glib/intl/pcre2（darwin-x64 交叉另含 libiconv）与 C++ 运行时。跳过：`MIN_CAIRO_SKIP=1`。
 
 可选：`GERBV_SRC=/path/to/gerbv` 指向已有 efa/gerbv 树，跳过克隆。
 
