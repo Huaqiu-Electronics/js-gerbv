@@ -1,6 +1,6 @@
 {
   "name": "@huaqiu/js-gerbv",
-  "version": "0.1.27",
+  "version": "0.1.28",
   "description": "Node N-API binding for libgerbv (efa/gerbv) RS-274X/Drill export",
   "license": "GPL-2.0-or-later",
   "repository": {
