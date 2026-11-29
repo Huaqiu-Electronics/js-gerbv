@@ -1,6 +1,8 @@
 node_modules/
 build/
 vendor/gerbv/
+vendor/min-cairo-src/
+vendor/min-cairo-prefix/
 dist-release/
 *.tgz
 *.node

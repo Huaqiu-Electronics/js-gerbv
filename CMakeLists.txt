@@ -21,9 +21,68 @@ endif()
 set(NODE_ADDON_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # glib-2.0 / cairo：Unix 用 pkg-config；Windows 优先 vcpkg / CMAKE_PREFIX_PATH
+# 优先 vendor/min-cairo-prefix 静态精简 Cairo（无 X11/fontconfig），瘦身 prebuild
+set(MIN_CAIRO_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/vendor/min-cairo-prefix")
 find_package(PkgConfig)
 if(PkgConfig_FOUND)
   pkg_check_modules(GLIB IMPORTED_TARGET glib-2.0)
+endif()
+
+set(GERBV_CAIRO_STATIC FALSE)
+if(EXISTS "${MIN_CAIRO_PREFIX}/lib/libcairo.a")
+  # export_png uses #include <cairo.h> → need .../include/cairo on the path
+  set(MIN_CAIRO_INCLUDE_DIR "${MIN_CAIRO_PREFIX}/include/cairo")
+  if(NOT EXISTS "${MIN_CAIRO_INCLUDE_DIR}/cairo.h")
+    set(MIN_CAIRO_INCLUDE_DIR "${MIN_CAIRO_PREFIX}/include")
+  endif()
+  set(MIN_CAIRO_LIB "${MIN_CAIRO_PREFIX}/lib/libcairo.a")
+  set(MIN_PIXMAN_LIB "${MIN_CAIRO_PREFIX}/lib/libpixman-1.a")
+  # Prefer static libpng to avoid shipping libpng dylib in prebuild
+  set(_png_static_candidates
+    "/opt/homebrew/opt/libpng/lib/libpng16.a"
+    "/usr/local/opt/libpng/lib/libpng16.a"
+    "/usr/lib/x86_64-linux-gnu/libpng16.a"
+    "/usr/lib/aarch64-linux-gnu/libpng16.a"
+    "/usr/lib64/libpng16.a"
+    "/usr/lib/libpng16.a")
+  set(MIN_PNG_LIB "")
+  foreach(_p ${_png_static_candidates})
+    if(EXISTS "${_p}")
+      set(MIN_PNG_LIB "${_p}")
+      break()
+    endif()
+  endforeach()
+  if(NOT MIN_PNG_LIB)
+    find_library(MIN_PNG_LIB NAMES png16 png libpng16)
+  endif()
+  find_library(MIN_Z_LIB NAMES z zlib)
+  if(EXISTS "${MIN_CAIRO_INCLUDE_DIR}/cairo.h" AND EXISTS "${MIN_PIXMAN_LIB}")
+    add_library(PkgConfig::CAIRO INTERFACE IMPORTED)
+    set(_min_cairo_libs "${MIN_CAIRO_LIB};${MIN_PIXMAN_LIB}")
+    if(MIN_PNG_LIB)
+      list(APPEND _min_cairo_libs "${MIN_PNG_LIB}")
+    endif()
+    if(MIN_Z_LIB)
+      list(APPEND _min_cairo_libs "${MIN_Z_LIB}")
+    else()
+      list(APPEND _min_cairo_libs z)
+    endif()
+    if(APPLE)
+      list(APPEND _min_cairo_libs
+        "-framework CoreFoundation"
+        "-framework CoreGraphics"
+        "-framework CoreText"
+        "-framework ImageIO")
+    endif()
+    set_target_properties(PkgConfig::CAIRO PROPERTIES
+      INTERFACE_INCLUDE_DIRECTORIES "${MIN_CAIRO_INCLUDE_DIR}"
+      INTERFACE_LINK_LIBRARIES "${_min_cairo_libs}")
+    set(GERBV_CAIRO_STATIC TRUE)
+    message(STATUS "Using static min-cairo: ${MIN_CAIRO_PREFIX} (png=${MIN_PNG_LIB})")
+  endif()
+endif()
+
+if(NOT TARGET PkgConfig::CAIRO AND PkgConfig_FOUND)
   pkg_check_modules(CAIRO IMPORTED_TARGET cairo)
 endif()
 if(NOT TARGET PkgConfig::CAIRO)
@@ -31,7 +90,8 @@ if(NOT TARGET PkgConfig::CAIRO)
   find_library(CAIRO_LIBRARY NAMES cairo)
   if(NOT CAIRO_INCLUDE_DIR OR NOT CAIRO_LIBRARY)
     message(FATAL_ERROR
-      "cairo not found. Install via brew/apt (cairo), or vcpkg install cairo")
+      "cairo not found. Run: node scripts/ensure-min-cairo.js "
+      "(or brew/apt install cairo / vcpkg install cairo)")
   endif()
   add_library(PkgConfig::CAIRO INTERFACE IMPORTED)
   set_target_properties(PkgConfig::CAIRO PROPERTIES

@@ -2,8 +2,8 @@
   "platform": "darwin",
   "arch": "arm64",
   "key": "darwin-arm64",
-  "node": "v24.20.0",
-  "modules": "137",
+  "node": "v25.6.0",
+  "modules": "141",
   "napi": "10",
-  "packedAt": "2026-11-29T05:08:33.527Z"
+  "packedAt": "2026-11-29T06:07:10.921Z"
 }
