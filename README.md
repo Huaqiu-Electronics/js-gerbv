@@ -21,9 +21,9 @@ index.js                                      # 按平台加载
 
 | 平台 | 依赖 |
 |------|------|
-| macOS | `brew install glib pkg-config cmake`；Node ≥ 20 |
-| Linux | `libglib2.0-dev pkg-config cmake` |
-| Windows | CMake + vcpkg `glib:x64-windows`（设 `VCPKG_ROOT`），或 MSYS2 mingw64（自动检测 `C:/msys64`，需 `glib2`/`pkgconf`/`gcc`） |
+| macOS | `brew install glib cairo pkg-config cmake`；Node ≥ 20 |
+| Linux | `libglib2.0-dev libcairo2-dev pkg-config cmake` |
+| Windows | CMake + vcpkg `glib:x64-windows` / `cairo`（设 `VCPKG_ROOT`），或 MSYS2 mingw64（`glib2`/`cairo`/`pkgconf`/`gcc`） |
 
 ```bash
 npm install
@@ -63,17 +63,50 @@ poly.endArea();
 img.addRect(15, 0, 10, 8).addCircleHole(20, 4, 2.5).endArea();
 img.addCircle(30, 4, 6).endArea();
 img.addCircleRing(40, 4, 8, 1.5);
+img.addText(0, 12, "SILK", { height: 2, strokeWidth: 0.2 });
+// 中文等：传入 TTF/OTF（非 TTC）；孔洞用 %LPC*%
+img.addText(0, 8, "中文", {
+  height: 2,
+  fontFile: "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+});
 
-const buf = img.exportRs274x();
+img.setLayerColor("#c9a227");
+img.setObjectColor("#ff4d4f"); // 对象色
+img.setNetColor("#40c463"); // 网络色（最高优先）
+// 绘制后可 setObjectColor(null) / setNetColor(null) 清除
+
+const gbr = img.exportRs274x();
+const png = img.exportPng({
+  dpi: 150,
+  region: { x: 0, y: 0, width: 50, height: 30 },
+  background: "#1a1a2e",
+  padding: 24,
+});
+
+// 多层（zIndex 升序叠加，小的在下）
+const doc = createDocument({ unit: "mm", precision: 6 });
+const mask = doc.createLayer({ name: "F.Mask", color: "#1b4332", zIndex: 0 });
+const copper = doc.createLayer({ name: "F.Cu", color: "#d4b21a", zIndex: 5 });
+const multi = doc.exportPng({ dpi: 150, region: { minX: 0, minY: 0, maxX: 50, maxY: 30 } });
 ```
 
 输入单位由 `createImage({ unit })` 指定（`inch` 默认 / `mm`）；内部与导出仍为 inch（`%MOIN*%`）。`precision` 为换算到 inch 后保留的小数位。
 
+颜色优先级（绘制时写入每个图元）：**网络色 > 对象色 > 层色**。
+
 `createPolygon` / `createHole` / `createPolyline` 均带**起点**；后续 `add*` 只传下一点/终点。
+
+示例：`examples/example.js`、`examples/example.py`；hqpcb-lite 工程见 `PCB_V5/lite/samples/demo_gerbv_png.py`。
 
 | API | 说明 |
 |-----|------|
 | `createImage({ unit?, precision? })` | 返回方法式 image；换算在 native 侧 |
+| `createDocument({ unit?, precision? })` | 多图层文档 |
+| `doc.createLayer({ name?, color?, zIndex? })` | 新建层（默认 zIndex=创建序） |
+| `img.setLayerColor` / `setColor` | 层默认色 |
+| `img.setObjectColor(c\|null)` | 对象色 |
+| `img.setNetColor(c\|null)` | 网络色（最高优先） |
+| `img.addText(x,y,text,opts?)` | 矢量文字；默认 Hershey；`fontFile` 为 TTF/OTF 时可中文；`height`/`strokeWidth`/`align`/`angle`/`\\n` |
 | `img.createPolyline(x,y,w)` | 多段线起点 + 线宽 |
 | `pl.addPolylineLine(x,y)` | 直线到点 |
 | `pl.addPolylineArc(cx,cy,x,y,cw?)` | 圆弧到点 |
@@ -90,6 +123,8 @@ const buf = img.exportRs274x();
 | `poly.addCircleHole(cx,cy,d)` | 整圆孔 |
 | `poly.endArea()` | 写出外环 + 孔 |
 | `img.exportRs274x()` / `exportDrill()` | 导出 Buffer |
+| `img.exportPng({ dpi?, region?, width?, … })` | 单层 PNG；可裁区域 / 按 DPI |
+| `doc.exportPng` / `exportPngLayers([{image,zIndex},…], opts)` | 多层 PNG；按 zIndex 升序叠加 |
 
 安装（含已发布的 **darwin-arm64** prebuild，无需本机编）：
 

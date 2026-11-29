@@ -8,6 +8,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { addText: drawText } = require("./lib/add-text.js");
 
 function platformKey() {
   return process.platform + "-" + process.arch;
@@ -260,11 +261,51 @@ function wrapPolyline(native, imageHandle, x0, y0, width) {
 /**
  * @param {object} native
  * @param {unknown} handle
+ * @param {{ name?: string, zIndex?: number, color?: string|{r,g,b,a} }} [layerOpts]
  */
-function wrapImage(native, handle) {
+function wrapImage(native, handle, layerOpts) {
+  const opts = layerOpts || {};
+  let zIndex = typeof opts.zIndex === "number" ? opts.zIndex : 0;
+  if (opts.color != null) native.setLayerColor(handle, opts.color);
+
   const img = {
     /** @internal */
     __handle: handle,
+    name: opts.name || "",
+    get zIndex() {
+      return zIndex;
+    },
+    set zIndex(v) {
+      zIndex = typeof v === "number" ? v : 0;
+    },
+    /** 层默认色（优先级最低） */
+    setLayerColor(color) {
+      native.setLayerColor(handle, color);
+      return img;
+    },
+    /** 别名：层色 */
+    setColor(color) {
+      return img.setLayerColor(color);
+    },
+    /** 对象色（次于网络）；null/undefined 清除 */
+    setObjectColor(color) {
+      native.setObjectColor(handle, color == null ? null : color);
+      return img;
+    },
+    /** 网络色（最高优先）；null/undefined 清除 */
+    setNetColor(color) {
+      native.setNetColor(handle, color == null ? null : color);
+      return img;
+    },
+    /**
+     * 内部：按轮廓命令填色（供 addText TTF 使用）。
+     * @param {object[]} cmds  {t:'L'|'A'|'B2'|'B3', ...}，世界坐标
+     * @param {boolean} [clear]
+     */
+    __drawContour(cmds, clear) {
+      replayContour(native, handle, cmds || [], !!clear);
+      return img;
+    },
     addLine(x1, y1, x2, y2, width) {
       native.addLine(handle, x1, y1, x2, y2, width);
       return img;
@@ -311,14 +352,111 @@ function wrapImage(native, handle) {
       }
       return wrapPolyline(native, handle, x, y, width);
     },
+    /**
+     * 矢量文字（Hershey Futural 描边 → 线段）。支持 \\n 多行。
+     * @param {number} x 锚点 X
+     * @param {number} y 锚点 Y
+     * @param {string} text
+     * @param {{
+     *   height?: number, strokeWidth?: number,
+     *   align?: 'left'|'center'|'right',
+     *   valign?: 'baseline'|'bottom'|'center'|'top',
+     *   angle?: number, letterSpacing?: number, lineGap?: number,
+     *   fontFile?: string
+     * }} [textOpts]  fontFile 为 TTF/OTF 时走 opentype（可中文）；默认 Hershey
+     */
+    addText(x, y, text, textOpts) {
+      return drawText(img, x, y, text, textOpts);
+    },
     exportRs274x() {
       return native.exportRs274x(handle);
     },
     exportDrill() {
       return native.exportDrill(handle);
     },
+    /**
+     * 单层栅格化 PNG。
+     * @param {{
+     *   width?: number, height?: number, padding?: number, dpi?: number,
+     *   region?: {minX,minY,maxX,maxY}|{x,y,width,height},
+     *   background?: string|{r,g,b,a}, foreground?: string|{r,g,b,a}
+     * }} [exportOpts]
+     * @returns {Buffer}
+     */
+    exportPng(exportOpts) {
+      return native.exportPng(handle, exportOpts || {});
+    },
   };
   return img;
+}
+
+/**
+ * @param {unknown[]} layers
+ * @param {object} [exportOpts]
+ */
+function exportPngLayers(layers, exportOpts) {
+  if (!Array.isArray(layers) || layers.length === 0) {
+    throw new Error("exportPngLayers requires a non-empty layers array");
+  }
+  const packed = layers.map((L, i) => {
+    if (L && typeof L === "object" && "image" in L) {
+      return {
+        image: unwrap(L.image),
+        zIndex: typeof L.zIndex === "number" ? L.zIndex : i,
+      };
+    }
+    return {
+      image: unwrap(L),
+      zIndex: typeof L.zIndex === "number" ? L.zIndex : i,
+    };
+  });
+  return native.exportPngLayers(packed, exportOpts || {});
+}
+
+/**
+ * @param {object} native
+ * @param {{ unit?: 'inch'|'mm'|'in', precision?: number }} [docOpts]
+ */
+function wrapDocument(native, docOpts) {
+  const base = docOpts || {};
+  /** @type {ReturnType<typeof wrapImage>[]} */
+  const layers = [];
+  const doc = {
+    /**
+     * @param {{ name?: string, color?: string|{r,g,b,a}, zIndex?: number }} [layerOpts]
+     */
+    createLayer(layerOpts) {
+      const lo = layerOpts || {};
+      const z =
+        typeof lo.zIndex === "number" ? lo.zIndex : layers.length;
+      const layer = wrapImage(native, native.createImage(base), {
+        name: lo.name,
+        color: lo.color,
+        zIndex: z,
+      });
+      layers.push(layer);
+      return layer;
+    },
+    get layers() {
+      return layers.slice();
+    },
+    /**
+     * 多层导出（按各层 zIndex 升序叠加；低在下）。
+     * @param {{
+     *   layers?: unknown[],
+     *   width?: number, height?: number, padding?: number, dpi?: number,
+     *   region?: {minX,minY,maxX,maxY}|{x,y,width,height},
+     *   background?: string|{r,g,b,a}
+     * }} [exportOpts]
+     */
+    exportPng(exportOpts) {
+      const o = exportOpts || {};
+      const ls = o.layers || layers;
+      const { layers: _drop, ...rest } = o;
+      return exportPngLayers(ls, rest);
+    },
+  };
+  return doc;
 }
 
 const addonPath = resolveAddon();
@@ -334,6 +472,14 @@ module.exports = {
   createImage(opts) {
     return wrapImage(native, native.createImage(opts || {}));
   },
+  /**
+   * 多图层文档：createLayer + exportPng（zIndex 控制叠加顺序）。
+   * @param {{ unit?: 'inch'|'mm'|'in', precision?: number }} [opts]
+   */
+  createDocument(opts) {
+    return wrapDocument(native, opts || {});
+  },
+  exportPngLayers,
   /** @deprecated 优先用 img.createPolygon(x, y) */
   createPolygon(image, x, y) {
     requireXY("createPolygon", x, y);
@@ -378,5 +524,17 @@ module.exports = {
   },
   exportDrill(image) {
     return native.exportDrill(unwrap(image));
+  },
+  exportPng(image, opts) {
+    return native.exportPng(unwrap(image), opts || {});
+  },
+  setLayerColor(image, color) {
+    native.setLayerColor(unwrap(image), color);
+  },
+  setObjectColor(image, color) {
+    native.setObjectColor(unwrap(image), color == null ? null : color);
+  },
+  setNetColor(image, color) {
+    native.setNetColor(unwrap(image), color == null ? null : color);
   },
 };

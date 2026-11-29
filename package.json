@@ -1,6 +1,6 @@
 {
   "name": "@huaqiu/js-gerbv",
-  "version": "0.1.15",
+  "version": "0.1.20",
   "description": "Node N-API binding for libgerbv (efa/gerbv) RS-274X/Drill export",
   "license": "GPL-2.0-or-later",
   "repository": {
@@ -29,6 +29,7 @@
   },
   "files": [
     "index.js",
+    "lib/**",
     "prebuilds/**",
     "src/**",
     "include/**",
@@ -37,10 +38,12 @@
     "scripts/**",
     "vcpkg.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "examples/**"
   ],
   "dependencies": {
-    "node-addon-api": "^8.9.2"
+    "node-addon-api": "^8.9.2",
+    "opentype.js": "^1.3.4"
   },
   "devDependencies": {
     "node-api-headers": "^1.9.0"

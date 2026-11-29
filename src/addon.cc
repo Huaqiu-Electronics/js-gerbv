@@ -18,14 +18,18 @@ gerbv_net_t* gerb_image_return_aperture_index(
     gerbv_image_t* image, gdouble lineWidth, int* apertureIndex);
 }
 
+#include "export_png.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -35,7 +39,55 @@ struct ImageHandle {
   double toInch = 1.0;
   /** 换算到 inch 后保留的小数位；<0 表示不量化 */
   int precision = -1;
+  GerbvPngRgba layerColor{0.85, 0.7, 0.1, 1};
+  GerbvPngRgba objectColor{0, 0, 0, 1};
+  bool hasObjectColor = false;
+  GerbvPngRgba netColor{0, 0, 0, 1};
+  bool hasNetColor = false;
+  /** 与 netlist 顺序对齐的前景色（绘制时：网络 > 对象 > 层） */
+  std::vector<GerbvPngRgba> netColors;
 };
+
+size_t CountNets(gerbv_image_t* image) {
+  size_t n = 0;
+  for (gerbv_net_t* net = image ? image->netlist : nullptr; net; net = net->next) ++n;
+  return n;
+}
+
+/** 当前生效色：网络色 > 对象色 > 层色 */
+GerbvPngRgba EffectiveColor(const ImageHandle* h) {
+  if (h->hasNetColor) return h->netColor;
+  if (h->hasObjectColor) return h->objectColor;
+  return h->layerColor;
+}
+
+/** 为新增 net 补齐颜色条目 */
+void SyncNetColors(ImageHandle* h) {
+  if (!h || !h->image) return;
+  const size_t n = CountNets(h->image);
+  const GerbvPngRgba c = EffectiveColor(h);
+  while (h->netColors.size() < n) h->netColors.push_back(c);
+}
+
+bool ColorNear(const GerbvPngRgba& a, const GerbvPngRgba& b, double eps = 1e-4) {
+  return std::fabs(a.r - b.r) <= eps && std::fabs(a.g - b.g) <= eps &&
+         std::fabs(a.b - b.b) <= eps && std::fabs(a.a - b.a) <= eps;
+}
+
+/** 把仍等于旧层色的图元刷成新层色（保留已用对象/网络色 stamp 的条目） */
+void RecolorLayerNets(ImageHandle* h, const GerbvPngRgba& oldLayer) {
+  if (!h) return;
+  for (auto& c : h->netColors) {
+    if (ColorNear(c, oldLayer)) c = h->layerColor;
+  }
+  SyncNetColors(h);
+}
+
+/** 导出时强制整层用同一前景色（忽略 stamp） */
+std::vector<GerbvPngRgba> FlatNetColors(ImageHandle* h, const GerbvPngRgba& fg) {
+  const size_t n = CountNets(h ? h->image : nullptr);
+  return std::vector<GerbvPngRgba>(n, fg);
+}
 
 /** 用户坐标/长度 → libgerbv 内部 inch（可按 precision 量化） */
 double ToInch(const ImageHandle* h, double v) {
@@ -147,6 +199,7 @@ Napi::Value AddLine(const Napi::CallbackInfo& info) {
   const double w = ToInch(h, info[5].As<Napi::Number>().DoubleValue());
   EnsurePolarity(h->image, GERBV_POLARITY_DARK);
   gerbv_image_create_line_object(h->image, x1, y1, x2, y2, w, GERBV_APTYPE_CIRCLE);
+  SyncNetColors(h);
   return env.Undefined();
 }
 
@@ -224,6 +277,7 @@ Napi::Value AddArc(const Napi::CallbackInfo& info) {
         &currentNet->boundingBox, tx, ty, w / 2, w / 2, w / 2, w / 2);
   }
   gerber_update_image_min_max(&currentNet->boundingBox, 0, 0, h->image);
+  SyncNetColors(h);
   return env.Undefined();
 }
 
@@ -244,6 +298,7 @@ Napi::Value AddFlashCircle(const Napi::CallbackInfo& info) {
   EnsurePolarity(h->image, GERBV_POLARITY_DARK);
   // 同点起止 → libgerbv 走 FLASH
   gerbv_image_create_line_object(h->image, x, y, x, y, d, GERBV_APTYPE_CIRCLE);
+  SyncNetColors(h);
   return env.Undefined();
 }
 
@@ -264,6 +319,7 @@ Napi::Value AddRect(const Napi::CallbackInfo& info) {
   const double ht = ToInch(h, info[4].As<Napi::Number>().DoubleValue());
   EnsurePolarity(h->image, GERBV_POLARITY_DARK);
   gerbv_image_create_rectangle_object(h->image, x, y, w, ht);
+  SyncNetColors(h);
   return env.Undefined();
 }
 
@@ -454,9 +510,11 @@ Napi::Value AddPolygonLine(const Napi::CallbackInfo& info) {
   const double y = ToInch(p, info[2].As<Napi::Number>().DoubleValue());
   if (!p->hasPoint) {
     if (!PolyEnsureStart(p, x, y, env)) return env.Undefined();
+    if (p->owner) SyncNetColors(p->owner);
     return env.Undefined();
   }
   PolyAppendLine(p, x, y, true);
+  if (p->owner) SyncNetColors(p->owner);
   return env.Undefined();
 }
 
@@ -488,6 +546,7 @@ Napi::Value AddPolygonArc(const Napi::CallbackInfo& info) {
   const double y = ToInch(p, info[4].As<Napi::Number>().DoubleValue());
   const bool cw = info.Length() >= 6 && info[5].ToBoolean().Value();
   PolyAppendArc(p, cx, cy, x, y, cw);
+  if (p->owner) SyncNetColors(p->owner);
   return env.Undefined();
 }
 
@@ -523,6 +582,7 @@ Napi::Value AddPolygonBezier2(const Napi::CallbackInfo& info) {
   const double x = ToInch(p, info[3].As<Napi::Number>().DoubleValue());
   const double y = ToInch(p, info[4].As<Napi::Number>().DoubleValue());
   PolyAppendBezierSampled(p, c1x, c1y, c1x, c1y, x, y, false, 16);
+  if (p->owner) SyncNetColors(p->owner);
   return env.Undefined();
 }
 
@@ -543,6 +603,7 @@ Napi::Value AddPolygonBezier3(const Napi::CallbackInfo& info) {
   const double x = ToInch(p, info[5].As<Napi::Number>().DoubleValue());
   const double y = ToInch(p, info[6].As<Napi::Number>().DoubleValue());
   PolyAppendBezierSampled(p, c1x, c1y, c2x, c2y, x, y, true, 20);
+  if (p->owner) SyncNetColors(p->owner);
   return env.Undefined();
 }
 
@@ -570,6 +631,7 @@ Napi::Value EndPolygon(const Napi::CallbackInfo& info) {
   currentNet = gerber_create_new_net(currentNet, p->layer, nullptr);
   currentNet->interpolation = GERBV_INTERPOLATION_PAREA_END;
   p->finished = true;
+  if (p->owner) SyncNetColors(p->owner);
   return env.Undefined();
 }
 
@@ -617,6 +679,7 @@ Napi::Value AddBezier2(const Napi::CallbackInfo& info) {
       ToInch(h, info[5].As<Napi::Number>().DoubleValue()),
       ToInch(h, info[6].As<Napi::Number>().DoubleValue()),
       ToInch(h, info[7].As<Napi::Number>().DoubleValue()), false, 16);
+  SyncNetColors(h);
   return env.Undefined();
 }
 
@@ -645,6 +708,7 @@ Napi::Value AddBezier3(const Napi::CallbackInfo& info) {
       ToInch(h, info[7].As<Napi::Number>().DoubleValue()),
       ToInch(h, info[8].As<Napi::Number>().DoubleValue()),
       ToInch(h, info[9].As<Napi::Number>().DoubleValue()), true, 20);
+  SyncNetColors(h);
   return env.Undefined();
 }
 
@@ -715,6 +779,387 @@ Napi::Value ExportDrill(const Napi::CallbackInfo& info) {
   return Napi::Buffer<char>::Copy(env, data.data(), data.size());
 }
 
+int HexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+bool ParseHexColor(const std::string& sIn, GerbvPngRgba* out) {
+  std::string s = sIn;
+  if (!s.empty() && s[0] == '#') s = s.substr(1);
+  auto byteAt = [&](size_t i) -> int {
+    if (i + 1 >= s.size()) return -1;
+    const int hi = HexNibble(s[i]);
+    const int lo = HexNibble(s[i + 1]);
+    if (hi < 0 || lo < 0) return -1;
+    return (hi << 4) | lo;
+  };
+  if (s.size() == 3 || s.size() == 4) {
+    // #rgb / #rgba
+    int r = HexNibble(s[0]);
+    int g = HexNibble(s[1]);
+    int b = HexNibble(s[2]);
+    if (r < 0 || g < 0 || b < 0) return false;
+    out->r = (r * 16 + r) / 255.0;
+    out->g = (g * 16 + g) / 255.0;
+    out->b = (b * 16 + b) / 255.0;
+    out->a = 1.0;
+    if (s.size() == 4) {
+      int a = HexNibble(s[3]);
+      if (a < 0) return false;
+      out->a = (a * 16 + a) / 255.0;
+    }
+    return true;
+  }
+  if (s.size() == 6 || s.size() == 8) {
+    const int r = byteAt(0);
+    const int g = byteAt(2);
+    const int b = byteAt(4);
+    if (r < 0 || g < 0 || b < 0) return false;
+    out->r = r / 255.0;
+    out->g = g / 255.0;
+    out->b = b / 255.0;
+    out->a = 1.0;
+    if (s.size() == 8) {
+      const int a = byteAt(6);
+      if (a < 0) return false;
+      out->a = a / 255.0;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool ParseColorValue(const Napi::Value& v, GerbvPngRgba* out, std::string* err) {
+  if (v.IsString()) {
+    const std::string s = LowerAscii(v.ToString().Utf8Value());
+    if (s == "black") {
+      *out = {0, 0, 0, 1};
+      return true;
+    }
+    if (s == "white") {
+      *out = {1, 1, 1, 1};
+      return true;
+    }
+    if (s == "transparent" || s == "none") {
+      *out = {0, 0, 0, 0};
+      return true;
+    }
+    if (!ParseHexColor(v.ToString().Utf8Value(), out)) {
+      if (err) *err = "invalid color string (use #RRGGBB / #RRGGBBAA)";
+      return false;
+    }
+    return true;
+  }
+  if (v.IsObject()) {
+    Napi::Object o = v.As<Napi::Object>();
+    auto num = [&](const char* k, double defV) {
+      if (!o.Has(k) || !o.Get(k).IsNumber()) return defV;
+      return o.Get(k).As<Napi::Number>().DoubleValue();
+    };
+    double r = num("r", 0), g = num("g", 0), b = num("b", 0), a = num("a", 1);
+    // 若任一通道 >1，按 0..255 理解
+    if (r > 1 || g > 1 || b > 1 || a > 1) {
+      r /= 255.0;
+      g /= 255.0;
+      b /= 255.0;
+      if (a > 1) a /= 255.0;
+    }
+    *out = {r, g, b, a};
+    return true;
+  }
+  if (err) *err = "color must be string or {r,g,b,a}";
+  return false;
+}
+
+/** setLayerColor(image, color) — 层默认色；并刷新仍为旧层色的已有图元 */
+Napi::Value SetLayerColor(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 2) {
+    Napi::TypeError::New(env, "setLayerColor(image, color)").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  auto* h = Unwrap(info[0]);
+  if (!h) {
+    Napi::Error::New(env, "invalid image").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  const GerbvPngRgba oldLayer = h->layerColor;
+  std::string cerr;
+  if (!ParseColorValue(info[1], &h->layerColor, &cerr)) {
+    Napi::TypeError::New(env, "setLayerColor: " + cerr).ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  RecolorLayerNets(h, oldLayer);
+  return env.Undefined();
+}
+
+/** setObjectColor(image, color|null) — 对象色（次于网络、高于层）；null 清除 */
+Napi::Value SetObjectColor(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 2) {
+    Napi::TypeError::New(env, "setObjectColor(image, color|null)")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  auto* h = Unwrap(info[0]);
+  if (!h) {
+    Napi::Error::New(env, "invalid image").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  if (info[1].IsNull() || info[1].IsUndefined()) {
+    h->hasObjectColor = false;
+    return env.Undefined();
+  }
+  std::string cerr;
+  if (!ParseColorValue(info[1], &h->objectColor, &cerr)) {
+    Napi::TypeError::New(env, "setObjectColor: " + cerr).ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  h->hasObjectColor = true;
+  return env.Undefined();
+}
+
+/** setNetColor(image, color|null) — 网络色（最高优先）；null 清除 */
+Napi::Value SetNetColor(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 2) {
+    Napi::TypeError::New(env, "setNetColor(image, color|null)")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  auto* h = Unwrap(info[0]);
+  if (!h) {
+    Napi::Error::New(env, "invalid image").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  if (info[1].IsNull() || info[1].IsUndefined()) {
+    h->hasNetColor = false;
+    return env.Undefined();
+  }
+  std::string cerr;
+  if (!ParseColorValue(info[1], &h->netColor, &cerr)) {
+    Napi::TypeError::New(env, "setNetColor: " + cerr).ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  h->hasNetColor = true;
+  return env.Undefined();
+}
+
+bool ParsePngOpts(
+    Napi::Env env, const Napi::Object& opts, ImageHandle* unitRef, GerbvPngExportOpts* out,
+    std::string* err
+) {
+  if (opts.Has("width") && opts.Get("width").IsNumber())
+    out->widthPx = opts.Get("width").As<Napi::Number>().Int32Value();
+  if (opts.Has("height") && opts.Get("height").IsNumber())
+    out->heightPx = opts.Get("height").As<Napi::Number>().Int32Value();
+  if (opts.Has("padding") && opts.Get("padding").IsNumber())
+    out->paddingPx = opts.Get("padding").As<Napi::Number>().Int32Value();
+  if (opts.Has("dpi") && opts.Get("dpi").IsNumber())
+    out->dpi = opts.Get("dpi").As<Napi::Number>().DoubleValue();
+
+  if (opts.Has("background") && !opts.Get("background").IsUndefined()) {
+    if (!ParseColorValue(opts.Get("background"), &out->background, err)) return false;
+  }
+  if (opts.Has("region") && opts.Get("region").IsObject()) {
+    Napi::Object r = opts.Get("region").As<Napi::Object>();
+    auto num = [&](const char* k, bool* ok) -> double {
+      if (!r.Has(k) || !r.Get(k).IsNumber()) {
+        *ok = false;
+        return 0;
+      }
+      *ok = true;
+      return r.Get(k).As<Napi::Number>().DoubleValue();
+    };
+    bool ok = true;
+    double minX, minY, maxX, maxY;
+    if (r.Has("minX")) {
+      minX = num("minX", &ok);
+      minY = num("minY", &ok);
+      maxX = num("maxX", &ok);
+      maxY = num("maxY", &ok);
+    } else if (r.Has("x")) {
+      const double x = num("x", &ok);
+      const double y = num("y", &ok);
+      const double w = num("width", &ok);
+      const double h = num("height", &ok);
+      minX = x;
+      minY = y;
+      maxX = x + w;
+      maxY = y + h;
+    } else {
+      if (err) *err = "region needs minX..maxY or x,y,width,height";
+      return false;
+    }
+    if (!ok) {
+      if (err) *err = "region fields must be numbers";
+      return false;
+    }
+    const double s = unitRef ? unitRef->toInch : 1.0;
+    // 若有 precision，区域也量化
+    auto conv = [&](double v) {
+      double x = v * s;
+      if (unitRef && unitRef->precision >= 0) {
+        const double p = std::pow(10.0, std::min(15, unitRef->precision));
+        x = std::round(x * p) / p;
+      }
+      return x;
+    };
+    out->region.enabled = true;
+    out->region.minX = conv(minX);
+    out->region.minY = conv(minY);
+    out->region.maxX = conv(maxX);
+    out->region.maxY = conv(maxY);
+  }
+  (void)env;
+  return true;
+}
+
+GerbvPngLayerInput LayerFromHandle(
+    ImageHandle* h, const GerbvPngRgba& fallbackFg, int zIndex = 0
+) {
+  GerbvPngLayerInput layer;
+  layer.image = h->image;
+  layer.defaultFg = fallbackFg.a > 0 || fallbackFg.r + fallbackFg.g + fallbackFg.b > 0
+                        ? fallbackFg
+                        : h->layerColor;
+  layer.zIndex = zIndex;
+  if (!h->netColors.empty()) {
+    layer.netColors = h->netColors.data();
+    layer.netColorCount = h->netColors.size();
+  }
+  return layer;
+}
+
+/**
+ * exportPng(image, opts?)
+ * opts: width/height/padding/background/foreground/dpi/region
+ */
+Napi::Value ExportPng(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 1) {
+    Napi::TypeError::New(env, "exportPng(image, opts?)").ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  auto* h = Unwrap(info[0]);
+  if (!h || !h->image) {
+    Napi::Error::New(env, "invalid image").ThrowAsJavaScriptException();
+    return env.Null();
+  }
+
+  GerbvPngExportOpts opts;
+  opts.widthPx = 800;
+  GerbvPngRgba fg = h->layerColor;
+  bool forceFg = false;
+  if (info.Length() >= 2 && info[1].IsObject()) {
+    Napi::Object o = info[1].As<Napi::Object>();
+    std::string cerr;
+    if (!ParsePngOpts(env, o, h, &opts, &cerr)) {
+      Napi::TypeError::New(env, "exportPng: " + cerr).ThrowAsJavaScriptException();
+      return env.Null();
+    }
+    if (o.Has("foreground") && !o.Get("foreground").IsUndefined()) {
+      if (!ParseColorValue(o.Get("foreground"), &fg, &cerr)) {
+        Napi::TypeError::New(env, "exportPng foreground: " + cerr)
+            .ThrowAsJavaScriptException();
+        return env.Null();
+      }
+      forceFg = true;
+    }
+  }
+
+  // flat 必须活到 Render 结束（指针指向其 data）
+  std::vector<GerbvPngRgba> flat;
+  GerbvPngLayerInput layer = LayerFromHandle(h, fg);
+  if (forceFg) {
+    flat = FlatNetColors(h, fg);
+    layer.defaultFg = fg;
+    layer.netColors = flat.empty() ? nullptr : flat.data();
+    layer.netColorCount = flat.size();
+  }
+  std::vector<GerbvPngLayerInput> layers;
+  layers.push_back(layer);
+
+  std::string png;
+  std::string err;
+  if (!GerbvRenderLayersToPng(layers, opts, &png, &err)) {
+    Napi::Error::New(env, "exportPng failed: " + err).ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  return Napi::Buffer<char>::Copy(env, png.data(), png.size());
+}
+
+/**
+ * exportPngLayers([image|{image,zIndex}, ...], opts?)
+ * 多层叠加；按 zIndex 升序绘制（低在下）；共用 region/dpi/background。
+ */
+Napi::Value ExportPngLayers(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 1 || !info[0].IsArray()) {
+    Napi::TypeError::New(env, "exportPngLayers([image|{image,zIndex},...], opts?)")
+        .ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  Napi::Array arr = info[0].As<Napi::Array>();
+  if (arr.Length() == 0) {
+    Napi::Error::New(env, "exportPngLayers: empty layers").ThrowAsJavaScriptException();
+    return env.Null();
+  }
+
+  ImageHandle* unitRef = nullptr;
+  std::vector<GerbvPngLayerInput> layers;
+  layers.reserve(arr.Length());
+  for (uint32_t i = 0; i < arr.Length(); i++) {
+    Napi::Value item = arr.Get(i);
+    ImageHandle* h = nullptr;
+    int zIndex = static_cast<int>(i);
+    if (item.IsObject()) {
+      Napi::Object o = item.As<Napi::Object>();
+      if (o.Has("image")) {
+        h = Unwrap(o.Get("image"));
+        if (o.Has("zIndex") && o.Get("zIndex").IsNumber())
+          zIndex = o.Get("zIndex").As<Napi::Number>().Int32Value();
+      } else if (o.Has("zIndex") && o.Get("zIndex").IsNumber()) {
+        // 允许直接传带 __handle + zIndex 的层对象
+        h = Unwrap(item);
+        zIndex = o.Get("zIndex").As<Napi::Number>().Int32Value();
+      } else {
+        h = Unwrap(item);
+      }
+    } else {
+      h = Unwrap(item);
+    }
+    if (!h || !h->image) {
+      Napi::Error::New(env, "exportPngLayers: invalid image in layers")
+          .ThrowAsJavaScriptException();
+      return env.Null();
+    }
+    if (!unitRef) unitRef = h;
+    layers.push_back(LayerFromHandle(h, h->layerColor, zIndex));
+  }
+
+  GerbvPngExportOpts opts;
+  opts.widthPx = 800;
+  if (info.Length() >= 2 && info[1].IsObject()) {
+    std::string cerr;
+    if (!ParsePngOpts(env, info[1].As<Napi::Object>(), unitRef, &opts, &cerr)) {
+      Napi::TypeError::New(env, "exportPngLayers: " + cerr).ThrowAsJavaScriptException();
+      return env.Null();
+    }
+  }
+
+  std::string png;
+  std::string err;
+  if (!GerbvRenderLayersToPng(layers, opts, &png, &err)) {
+    Napi::Error::New(env, "exportPngLayers failed: " + err).ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  return Napi::Buffer<char>::Copy(env, png.data(), png.size());
+}
+
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("createImage", Napi::Function::New(env, CreateImage));
   exports.Set("addLine", Napi::Function::New(env, AddLine));
@@ -729,8 +1174,13 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("addPolygonBezier2", Napi::Function::New(env, AddPolygonBezier2));
   exports.Set("addPolygonBezier3", Napi::Function::New(env, AddPolygonBezier3));
   exports.Set("endPolygon", Napi::Function::New(env, EndPolygon));
+  exports.Set("setLayerColor", Napi::Function::New(env, SetLayerColor));
+  exports.Set("setObjectColor", Napi::Function::New(env, SetObjectColor));
+  exports.Set("setNetColor", Napi::Function::New(env, SetNetColor));
   exports.Set("exportRs274x", Napi::Function::New(env, ExportRs274x));
   exports.Set("exportDrill", Napi::Function::New(env, ExportDrill));
+  exports.Set("exportPng", Napi::Function::New(env, ExportPng));
+  exports.Set("exportPngLayers", Napi::Function::New(env, ExportPngLayers));
   exports.Set("backend", Napi::String::New(env, "libgerbv"));
   return exports;
 }

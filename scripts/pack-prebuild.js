@@ -30,6 +30,12 @@ function findAddon() {
 
 function copyFile(src, dst) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
+  if (path.resolve(src) === path.resolve(dst)) return;
+  try {
+    fs.unlinkSync(dst);
+  } catch (_) {
+    /* ok */
+  }
   fs.copyFileSync(src, dst);
   console.log("  +", path.relative(root, dst));
 }
@@ -98,15 +104,51 @@ function copyWinRuntimeDlls() {
 
 /**
  * 解析 otool -L 输出中的非系统依赖路径。
+ * 对 @loader_path / @rpath 相对引用，尝试按 dylib 所在目录解析。
  */
 function otoolDeps(file) {
   const out = run("otool", ["-L", file]).stdout || "";
   const deps = [];
+  const baseDir = path.dirname(file);
   for (const line of out.split("\n").slice(1)) {
     const m = line.trim().match(/^(\S+)\s+\(/);
     if (!m) continue;
-    const p = m[1];
+    let p = m[1];
     if (p.startsWith("/usr/lib/") || p.startsWith("/System/")) continue;
+    if (p.startsWith("@executable_path/")) continue;
+    if (p.startsWith("@loader_path/") || p.startsWith("@rpath/")) {
+      const rel = p.replace(/^@(?:loader_path|rpath)\//, "");
+      const candidates = [
+        path.join(baseDir, rel),
+        path.join(baseDir, "..", "lib", rel),
+        path.join("/opt/homebrew/lib", path.basename(rel)),
+        path.join("/usr/local/lib", path.basename(rel)),
+      ];
+      let resolved = null;
+      for (const c of candidates) {
+        if (fs.existsSync(c)) {
+          resolved = c;
+          break;
+        }
+      }
+      if (!resolved) {
+        // brew cellar 模糊查找同名
+        const name = path.basename(rel);
+        const brew = run(
+          "bash",
+          ["-lc", `ls /opt/homebrew/Cellar/*/*/lib/${name} 2>/dev/null | head -1`],
+          { allowFail: true }
+        );
+        const hit = (brew.stdout || "").trim();
+        if (hit && fs.existsSync(hit)) resolved = hit;
+      }
+      if (resolved) {
+        deps.push(resolved);
+      } else {
+        console.warn("  warn: unresolved", p, "from", path.basename(file));
+      }
+      continue;
+    }
     if (p.startsWith("@")) continue;
     deps.push(p);
   }
@@ -121,6 +163,7 @@ function bundleMacDylibs(addonDst) {
   const seen = new Set();
   const bundled = []; // { src, name }
 
+  const seenNames = new Set();
   while (queue.length) {
     const src = queue.shift();
     if (!src || seen.has(src)) continue;
@@ -130,6 +173,10 @@ function bundleMacDylibs(addonDst) {
       continue;
     }
     const name = path.basename(src);
+    if (name.endsWith(".node")) continue; // 本体已单独拷贝
+    // Homebrew 常出现 Cellar/opt 两条路径指向同名 dylib
+    if (seenNames.has(name)) continue;
+    seenNames.add(name);
     const dst = path.join(outDir, name);
     copyFile(src, dst);
     bundled.push({ src, name, dst });
@@ -160,6 +207,22 @@ function bundleMacDylibs(addonDst) {
           { allowFail: true }
         );
       }
+      // 常见 @rpath / @loader_path 引用
+      run(
+        "install_name_tool",
+        ["-change", "@rpath/" + b.name, "@loader_path/" + b.name, target],
+        { allowFail: true }
+      );
+      run(
+        "install_name_tool",
+        ["-change", "@loader_path/" + b.name, "@loader_path/" + b.name, target],
+        { allowFail: true }
+      );
+      run(
+        "install_name_tool",
+        ["-change", "@rpath/../lib/" + b.name, "@loader_path/" + b.name, target],
+        { allowFail: true }
+      );
     }
   }
 

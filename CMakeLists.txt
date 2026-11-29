@@ -20,10 +20,23 @@ endif()
 
 set(NODE_ADDON_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
-# glib-2.0：Unix 用 pkg-config；Windows 优先 vcpkg / CMAKE_PREFIX_PATH
+# glib-2.0 / cairo：Unix 用 pkg-config；Windows 优先 vcpkg / CMAKE_PREFIX_PATH
 find_package(PkgConfig)
 if(PkgConfig_FOUND)
   pkg_check_modules(GLIB IMPORTED_TARGET glib-2.0)
+  pkg_check_modules(CAIRO IMPORTED_TARGET cairo)
+endif()
+if(NOT TARGET PkgConfig::CAIRO)
+  find_path(CAIRO_INCLUDE_DIR cairo.h PATH_SUFFIXES cairo)
+  find_library(CAIRO_LIBRARY NAMES cairo)
+  if(NOT CAIRO_INCLUDE_DIR OR NOT CAIRO_LIBRARY)
+    message(FATAL_ERROR
+      "cairo not found. Install via brew/apt (cairo), or vcpkg install cairo")
+  endif()
+  add_library(PkgConfig::CAIRO INTERFACE IMPORTED)
+  set_target_properties(PkgConfig::CAIRO PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${CAIRO_INCLUDE_DIR}"
+    INTERFACE_LINK_LIBRARIES "${CAIRO_LIBRARY}")
 endif()
 if(NOT TARGET PkgConfig::GLIB)
   find_package(unofficial-glib CONFIG QUIET)
@@ -102,7 +115,7 @@ else()
   target_compile_options(gerbv_core PRIVATE -Wno-deprecated-declarations -Wno-unused-parameter)
 endif()
 
-add_library(gerbv_node SHARED src/addon.cc)
+add_library(gerbv_node SHARED src/addon.cc src/export_png.cc)
 set_target_properties(gerbv_node PROPERTIES
   PREFIX ""
   SUFFIX ".node"
@@ -128,7 +141,7 @@ target_include_directories(gerbv_node PRIVATE
   ${_NAPI_INC}
 )
 target_compile_definitions(gerbv_node PRIVATE NAPI_VERSION=8 HAVE_CONFIG_H RENDER_USING_GDK)
-target_link_libraries(gerbv_node PRIVATE gerbv_core)
+target_link_libraries(gerbv_node PRIVATE gerbv_core PkgConfig::CAIRO)
 if(APPLE)
   target_link_options(gerbv_node PRIVATE -undefined dynamic_lookup)
 elseif(WIN32)
