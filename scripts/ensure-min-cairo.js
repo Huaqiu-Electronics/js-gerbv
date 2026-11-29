@@ -16,9 +16,19 @@ const os = require("os");
 
 const root = path.resolve(__dirname, "..");
 const vendor = path.join(root, "vendor");
-const prefix = path.join(vendor, "min-cairo-prefix");
+const targetArch = process.env.MIN_CAIRO_ARCH || "";
+const prefix =
+  process.env.MIN_CAIRO_PREFIX ||
+  path.join(
+    vendor,
+    targetArch === "x86_64" ? "min-cairo-prefix-x86_64" : "min-cairo-prefix"
+  );
 const stamp = path.join(prefix, ".ok");
-const srcRoot = path.join(vendor, "min-cairo-src");
+const srcRoot = path.join(
+  vendor,
+  targetArch === "x86_64" ? "min-cairo-src-x86_64" : "min-cairo-src"
+);
+const crossFile = process.env.MIN_CAIRO_CROSS_FILE || "";
 
 const PIXMAN_VER = process.env.MIN_PIXMAN_VER || "0.46.4";
 const CAIRO_VER = process.env.MIN_CAIRO_VER || "1.18.6";
@@ -82,19 +92,17 @@ function brewCacheCandidates(nameVer) {
   const cache = spawnSync(brew, ["--cache"], { encoding: "utf8" }).stdout.trim();
   if (!cache) return out;
   // e.g. cairo--1.18.6.tar.xz symlink, downloads/*cairo-1.18.6.tar.xz
+  function consider(ent, dir) {
+    // bottle / manifest 不是源码
+    if (ent.includes("bottle") || ent.includes("manifest")) return;
+    if (!ent.includes(nameVer) || !/\.(tar\.(gz|xz|bz2))$/.test(ent)) return;
+    out.push(path.join(dir, ent));
+  }
   try {
-    for (const ent of fs.readdirSync(cache)) {
-      if (ent.includes(nameVer) && /\.(tar\.(gz|xz|bz2))$/.test(ent)) {
-        out.push(path.join(cache, ent));
-      }
-    }
+    for (const ent of fs.readdirSync(cache)) consider(ent, cache);
     const dl = path.join(cache, "downloads");
     if (fs.existsSync(dl)) {
-      for (const ent of fs.readdirSync(dl)) {
-        if (ent.includes(nameVer) && /\.(tar\.(gz|xz|bz2))$/.test(ent)) {
-          out.push(path.join(dl, ent));
-        }
-      }
+      for (const ent of fs.readdirSync(dl)) consider(ent, dl);
     }
   } catch (_) {
     /* ignore */
@@ -102,21 +110,32 @@ function brewCacheCandidates(nameVer) {
   return out;
 }
 
+function looksLikeSourceTarball(filePath) {
+  const kind = spawnSync("file", ["-b", filePath], { encoding: "utf8" }).stdout || "";
+  // bottle 常被误命名为 .tar.xz，实为 gzip bottle
+  if (/bottle/i.test(kind) || /bottle/i.test(path.basename(filePath))) return false;
+  if (filePath.endsWith(".tar.xz") && /gzip compressed/i.test(kind)) return false;
+  return fs.statSync(filePath).size > 10000;
+}
+
 function resolveArchive(kind, ver, preferredName, url) {
   const dest = path.join(srcRoot, preferredName);
-  if (fs.existsSync(dest) && fs.statSync(dest).size > 10000) {
+  if (fs.existsSync(dest) && looksLikeSourceTarball(dest)) {
     console.log("cached", path.relative(root, dest));
     return dest;
+  }
+  if (fs.existsSync(dest)) {
+    console.log("discard bad cache", path.relative(root, dest));
+    fs.unlinkSync(dest);
   }
   for (const c of brewCacheCandidates(kind + "-" + ver)) {
     try {
       const real = fs.realpathSync(c);
-      if (fs.statSync(real).size > 10000) {
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(real, dest);
-        console.log("from brew cache", path.basename(real), "->", path.relative(root, dest));
-        return dest;
-      }
+      if (!looksLikeSourceTarball(real)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(real, dest);
+      console.log("from brew cache", path.basename(real), "->", path.relative(root, dest));
+      return dest;
     } catch (_) {
       /* try next */
     }
@@ -131,12 +150,11 @@ function resolveArchive(kind, ver, preferredName, url) {
     for (const c of brewCacheCandidates(kind + "-" + ver)) {
       try {
         const real = fs.realpathSync(c);
-        if (fs.statSync(real).size > 10000) {
-          fs.mkdirSync(path.dirname(dest), { recursive: true });
-          fs.copyFileSync(real, dest);
-          console.log("from brew cache", path.basename(real));
-          return dest;
-        }
+        if (!looksLikeSourceTarball(real)) continue;
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(real, dest);
+        console.log("from brew cache", path.basename(real));
+        return dest;
       } catch (_) {
         /* try next */
       }
@@ -244,6 +262,15 @@ function main() {
   const { cmd: mesonBin, prefix: mesonPrefix } = mesonCmd(meson);
   const jobs = String(Math.max(2, (os.cpus() || []).length || 2));
 
+  const crossArgs =
+    crossFile && fs.existsSync(crossFile) ? ["--cross-file", crossFile] : [];
+  if (targetArch === "x86_64" && !crossArgs.length) {
+    console.error(
+      "error: MIN_CAIRO_ARCH=x86_64 requires MIN_CAIRO_CROSS_FILE pointing to a meson cross file"
+    );
+    process.exit(1);
+  }
+
   // --- pixman static ---
   const pixmanBuild = path.join(srcRoot, "pixman-build");
   fs.rmSync(pixmanBuild, { recursive: true, force: true });
@@ -252,6 +279,7 @@ function main() {
     "setup",
     pixmanBuild,
     pixmanSrc,
+    ...crossArgs,
     "--prefix=" + prefix,
     "--libdir=lib",
     "--buildtype=release",
@@ -263,18 +291,62 @@ function main() {
   run(ninja, ["-C", pixmanBuild, "-j", jobs]);
   run(mesonBin, [...mesonPrefix, "install", "-C", pixmanBuild]);
 
+  // 交叉时不能用宿主 brew 的 arm64 libpng.a：编一份静态 png 进 prefix
   let pcPath = path.join(prefix, "lib", "pkgconfig");
-  if (which("brew")) {
+  if (targetArch === "x86_64") {
+    const pngVer = "1.6.47";
+    const pngTar = resolveArchive(
+      "libpng",
+      pngVer,
+      `libpng-${pngVer}.tar.gz`,
+      `https://github.com/pnggroup/libpng/archive/refs/tags/v${pngVer}.tar.gz`
+    );
+    if (!fs.existsSync(path.join(srcRoot, `libpng-${pngVer}`, "CMakeLists.txt"))) {
+      extract(pngTar, srcRoot);
+    }
+    let pngSrc = path.join(srcRoot, `libpng-${pngVer}`);
+    if (!fs.existsSync(path.join(pngSrc, "CMakeLists.txt"))) {
+      const hit = fs
+        .readdirSync(srcRoot)
+        .find(
+          (n) =>
+            n.startsWith("libpng") &&
+            fs.existsSync(path.join(srcRoot, n, "CMakeLists.txt"))
+        );
+      if (hit) pngSrc = path.join(srcRoot, hit);
+    }
+    if (!fs.existsSync(path.join(pngSrc, "CMakeLists.txt"))) {
+      console.error("error: libpng sources not found for x86_64");
+      process.exit(1);
+    }
+    const pngBuild = path.join(srcRoot, "libpng-build");
+    fs.rmSync(pngBuild, { recursive: true, force: true });
+    run("cmake", [
+      "-S",
+      pngSrc,
+      "-B",
+      pngBuild,
+      "-G",
+      "Ninja",
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DCMAKE_INSTALL_PREFIX=" + prefix,
+      "-DCMAKE_OSX_ARCHITECTURES=x86_64",
+      "-DPNG_SHARED=OFF",
+      "-DPNG_STATIC=ON",
+      "-DPNG_TESTS=OFF",
+      "-DPNG_TOOLS=OFF",
+    ]);
+    run(ninja, ["-C", pngBuild, "-j", jobs]);
+    run("cmake", ["--install", pngBuild]);
+  } else if (which("brew")) {
     const pngRoot = spawnSync("brew", ["--prefix", "libpng"], {
       encoding: "utf8",
-    })
-      .stdout.trim();
+    }).stdout.trim();
     if (pngRoot) {
       const pngPc = path.join(pngRoot, "lib", "pkgconfig");
       if (fs.existsSync(pngPc)) pcPath = pcPath + path.delimiter + pngPc;
     }
   }
-  // system /usr paths often already on PKG_CONFIG_PATH
   process.env.PKG_CONFIG_PATH = pkgConfigPathJoin(pcPath);
 
   // --- cairo static, image+png only ---
@@ -284,6 +356,7 @@ function main() {
     "setup",
     cairoBuild,
     cairoSrc,
+    ...crossArgs,
     "--prefix=" + prefix,
     "--libdir=lib",
     "--buildtype=release",
@@ -301,7 +374,7 @@ function main() {
     "-Dsymbol-lookup=disabled",
     "-Dglib=disabled",
   ];
-  // macOS: quartz uses system frameworks (no extra dylibs in prebuild)
+  // macOS: quartz uses system frameworks（x86_64 交叉同样可用）
   if (process.platform === "darwin") {
     cairoOpts.push("-Dquartz=enabled");
   } else {
@@ -327,10 +400,41 @@ function main() {
     C_INCLUDE_PATH: cInclude,
   };
   run(mesonBin, [...mesonPrefix, ...cairoOpts], { env: cairoEnv });
-  run(ninja, ["-C", cairoBuild, "-j", jobs], { env: cairoEnv });
-  run(mesonBin, [...mesonPrefix, "install", "-C", cairoBuild], {
-    env: cairoEnv,
-  });
+  // 交叉时 util/cairo-script 会链宿主 arm64 lzo，只编我们需要的静态库
+  if (targetArch === "x86_64") {
+    run(ninja, ["-C", cairoBuild, "-j", jobs, "src/libcairo.a"], {
+      env: cairoEnv,
+    });
+    const libOut = path.join(prefix, "lib");
+    const incOut = path.join(prefix, "include", "cairo");
+    const pcOut = path.join(prefix, "lib", "pkgconfig");
+    fs.mkdirSync(libOut, { recursive: true });
+    fs.mkdirSync(incOut, { recursive: true });
+    fs.mkdirSync(pcOut, { recursive: true });
+    fs.copyFileSync(
+      path.join(cairoBuild, "src", "libcairo.a"),
+      path.join(libOut, "libcairo.a")
+    );
+    const hdrSrc = path.join(cairoSrc, "src");
+    for (const ent of fs.readdirSync(hdrSrc)) {
+      if (!ent.endsWith(".h") || ent.includes("private") || ent.includes("inline")) {
+        continue;
+      }
+      fs.copyFileSync(path.join(hdrSrc, ent), path.join(incOut, ent));
+    }
+    // generated features / version
+    for (const gen of ["cairo-features.h", "cairo-version.h"]) {
+      const p = path.join(cairoBuild, "src", gen);
+      if (fs.existsSync(p)) fs.copyFileSync(p, path.join(incOut, gen));
+    }
+    const pc = path.join(cairoBuild, "meson-private", "cairo.pc");
+    if (fs.existsSync(pc)) fs.copyFileSync(pc, path.join(pcOut, "cairo.pc"));
+  } else {
+    run(ninja, ["-C", cairoBuild, "-j", jobs], { env: cairoEnv });
+    run(mesonBin, [...mesonPrefix, "install", "-C", cairoBuild], {
+      env: cairoEnv,
+    });
+  }
 
   if (!fs.existsSync(path.join(prefix, "lib", "libcairo.a"))) {
     console.error("error: libcairo.a missing after install");

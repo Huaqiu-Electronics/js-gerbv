@@ -22,7 +22,10 @@ set(NODE_ADDON_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # glib-2.0 / cairo：Unix 用 pkg-config；Windows 优先 vcpkg / CMAKE_PREFIX_PATH
 # 优先 vendor/min-cairo-prefix 静态精简 Cairo（无 X11/fontconfig），瘦身 prebuild
-set(MIN_CAIRO_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/vendor/min-cairo-prefix")
+# 可用 -DMIN_CAIRO_PREFIX=… 覆盖（如 darwin-x64 交叉前缀）
+if(NOT MIN_CAIRO_PREFIX)
+  set(MIN_CAIRO_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/vendor/min-cairo-prefix")
+endif()
 find_package(PkgConfig)
 if(PkgConfig_FOUND)
   pkg_check_modules(GLIB IMPORTED_TARGET glib-2.0)
@@ -37,8 +40,10 @@ if(EXISTS "${MIN_CAIRO_PREFIX}/lib/libcairo.a")
   endif()
   set(MIN_CAIRO_LIB "${MIN_CAIRO_PREFIX}/lib/libcairo.a")
   set(MIN_PIXMAN_LIB "${MIN_CAIRO_PREFIX}/lib/libpixman-1.a")
-  # Prefer static libpng to avoid shipping libpng dylib in prebuild
+  # Prefer static libpng（含 min-cairo 前缀内交叉编的 x86_64 png）
   set(_png_static_candidates
+    "${MIN_CAIRO_PREFIX}/lib/libpng16.a"
+    "${MIN_CAIRO_PREFIX}/lib/libpng.a"
     "/opt/homebrew/opt/libpng/lib/libpng16.a"
     "/usr/local/opt/libpng/lib/libpng16.a"
     "/usr/lib/x86_64-linux-gnu/libpng16.a"

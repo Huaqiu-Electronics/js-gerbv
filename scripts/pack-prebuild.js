@@ -11,15 +11,17 @@ const path = require("path");
 
 const root = path.resolve(__dirname, "..");
 const platform = process.platform;
-const arch = process.arch;
+const arch = process.env.GERBV_PREBUILD_ARCH || process.arch;
 const key = platform + "-" + arch;
 const outDir = path.join(root, "prebuilds", key);
 
 const addonCandidates = [
+  process.env.GERBV_ADDON_PATH,
   path.join(root, "build", "gerbv_node.node"),
+  path.join(root, "build-x86_64", "gerbv_node.node"),
   path.join(root, "build", "Release", "gerbv_node.node"),
   path.join(root, "build", "Debug", "gerbv_node.node"),
-];
+].filter(Boolean);
 
 function findAddon() {
   for (const p of addonCandidates) {
@@ -161,9 +163,13 @@ function otoolDeps(file) {
     if (p.startsWith("@executable_path/")) continue;
     if (p.startsWith("@loader_path/") || p.startsWith("@rpath/")) {
       const rel = p.replace(/^@(?:loader_path|rpath)\//, "");
+      const searchExtra = (process.env.GERBV_DYLIB_SEARCH || "")
+        .split(path.delimiter)
+        .filter(Boolean);
       const candidates = [
         path.join(baseDir, rel),
         path.join(baseDir, "..", "lib", rel),
+        ...searchExtra.map((d) => path.join(d, path.basename(rel))),
         path.join("/opt/homebrew/lib", path.basename(rel)),
         path.join("/usr/local/lib", path.basename(rel)),
       ];

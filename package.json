@@ -20,6 +20,7 @@
     "ensure-gerbv": "node scripts/ensure-gerbv.js",
     "ensure-min-cairo": "node scripts/ensure-min-cairo.js",
     "build": "node scripts/ensure-gerbv.js && node scripts/ensure-min-cairo.js && node scripts/cmake-build.js && node scripts/pack-prebuild.js",
+    "build:darwin-x64": "node scripts/build-darwin-x64.js",
     "pack": "node scripts/pack-prebuild.js",
     "smoke": "node scripts/smoke.js",
     "prepack": "node -e \"const fs=require('fs');if(!fs.existsSync('prebuilds')){console.error('missing prebuilds/; run npm run build');process.exit(1)}\"",

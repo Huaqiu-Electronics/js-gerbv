@@ -31,9 +31,38 @@ npm run build    # ensure-gerbv → ensure-min-cairo → cmake → pack prebuild
 npm run smoke
 ```
 
-`ensure-min-cairo` 会编**精简静态 Cairo**（仅 image+png，无 X11/fontconfig），prebuild 只带 glib/intl/pcre2（Windows 仍可走系统/vcpkg cairo）。跳过：`MIN_CAIRO_SKIP=1`。
+`ensure-min-cairo` 会编**精简静态 Cairo**（仅 image+png，无 X11/fontconfig），prebuild 运行时只带 glib/intl/pcre2（darwin-x64 交叉另含 libiconv；Windows 仍可走系统/vcpkg cairo）。跳过：`MIN_CAIRO_SKIP=1`。
 
 可选：`GERBV_SRC=/path/to/gerbv` 指向已有 efa/gerbv 树，跳过克隆。
+
+### 打 prebuild（下次怎么打）
+
+| 目标 | 命令 | 说明 |
+|------|------|------|
+| 当前本机架构 | `npm run build` | 产出 `prebuilds/<platform>-<arch>/`（如 `darwin-arm64`） |
+| 仅打包已编好的 `.node` | `npm run pack` | 读 `build/gerbv_node.node`（或 `GERBV_ADDON_PATH`） |
+| **darwin-x64**（Apple Silicon 交叉） | `npm run build:darwin-x64` | 交叉编 pcre2/libiconv/libintl/glib + min-cairo → `prebuilds/darwin-x64/` |
+| **darwin-x64**（Intel Mac） | `npm run build` | 原生 x64，与 arm64 同流程 |
+| 全平台 | 推 CI / `workflow_dispatch` | `.github/workflows/ci.yml` 矩阵上传 artifact |
+
+```bash
+# 本机（arm64 / Intel）
+npm run build
+ls prebuilds/darwin-arm64/   # 或 darwin-x64
+
+# Apple Silicon → 交叉打 darwin-x64（需 cmake / ninja / meson / pkg-config）
+npm run build:darwin-x64
+ls prebuilds/darwin-x64/
+# gerbv_node.node + libglib + libintl + libiconv + libpcre2
+
+# 强制重建交叉依赖前缀
+DARWIN_X64_FORCE=1 npm run build:darwin-x64
+
+# 仅重新 pack（少见）
+GERBV_PREBUILD_ARCH=x64 GERBV_ADDON_PATH=./build-x86_64/gerbv_node.node npm run pack
+```
+
+注意：arm64 上的 Node **不能** `require` x64 的 `.node`；`darwin-x64` 用 CI Intel runner 或真机 x64 Node 做 smoke。交叉产物目录：`vendor/darwin-x64-deps/`、`vendor/min-cairo-prefix-x86_64/`、`build-x86_64/`（均 gitignore）。
 
 ## 在应用中使用
 
@@ -149,4 +178,4 @@ npm install github:Huaqiu-Electronics/js-gerbv#v0.1.3
 
 ## CI
 
-`.github/workflows/ci.yml`：`macos-14` / `ubuntu-22.04` / `windows-2022` 矩阵编 prebuild 并上传 artifact。
+`.github/workflows/ci.yml` 矩阵：`darwin-arm64`（macos-14）、`darwin-x64`（macos-15-intel）、`linux-x64`、`win32-x64`；产物在 Actions artifact（`js-gerbv-<platform_key>` / `js-gerbv-prebuilds-all`）。
