@@ -126,6 +126,14 @@ function resolveNodeLib() {
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
+  // N-API 是 ABI 稳定的；任意已缓存版本的 node.lib 都可用于链接。
+  const cacheRoot = path.join(local, "node-gyp", "Cache");
+  if (fs.existsSync(cacheRoot)) {
+    for (const ver of fs.readdirSync(cacheRoot)) {
+      const lib = path.join(cacheRoot, ver, process.arch, "node.lib");
+      if (fs.existsSync(lib)) return lib;
+    }
+  }
   return "";
 }
 

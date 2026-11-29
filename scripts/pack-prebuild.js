@@ -90,15 +90,58 @@ function copyWinRuntimeDlls() {
   searchDirs.push(path.join(root, "build"));
 
   for (const name of dllNames) {
-    let found = null;
     for (const dir of searchDirs) {
       const p = path.join(dir, name);
       if (fs.existsSync(p)) {
-        found = p;
+        copyFile(p, path.join(outDir, name));
         break;
       }
     }
-    if (found) copyFile(found, path.join(outDir, name));
+  }
+
+  // 递归解析真实依赖，自动覆盖 cairo / pixman / freetype 等新增运行时库。
+  const objdump =
+    process.env.OBJDUMP ||
+    (fs.existsSync(path.join(msys2Root, "mingw64", "bin", "objdump.exe"))
+      ? path.join(msys2Root, "mingw64", "bin", "objdump.exe")
+      : "objdump");
+  const systemDll =
+    /^(kernel32|user32|advapi32|shell32|msvcrt|ntdll|ole32|oleaut32|winmm|ws2_32|gdi32|comdlg32|version|imm32|winspool|shlwapi|userenv|crypt32|bcrypt.*|api-ms-win-.*|vcruntime.*|ucrtbase|msvcp.*|msimg32|dwrite|rpcrt4|usp10)\.dll$/i;
+  const queue = [path.join(outDir, "gerbv_node.node")];
+  const seen = new Set();
+  while (queue.length) {
+    const file = queue.shift();
+    if (!fs.existsSync(file)) continue;
+    const r = spawnSync(objdump, ["-p", file], { encoding: "utf8" });
+    if (r.status !== 0 || !r.stdout) continue;
+    for (const line of r.stdout.split(/\r?\n/)) {
+      const m = line.match(/DLL Name:\s*(\S+)/);
+      if (!m) continue;
+      const name = m[1];
+      if (name.toLowerCase() === "node.exe" || systemDll.test(name)) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bundled = path.join(outDir, name);
+      if (fs.existsSync(bundled)) {
+        queue.push(bundled);
+        continue;
+      }
+      let found = null;
+      for (const dir of searchDirs) {
+        const p = path.join(dir, name);
+        if (fs.existsSync(p)) {
+          found = p;
+          break;
+        }
+      }
+      if (found) {
+        copyFile(found, bundled);
+        queue.push(bundled);
+      } else {
+        console.warn("  warn: unresolved DLL", name);
+      }
+    }
   }
 }
 

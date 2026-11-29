@@ -10,6 +10,9 @@
 #include <cstring>
 #include <vector>
 
+// glib 2.90 的 gwin32.h 含 C++ 模板，必须在 extern "C" 之外先包含一次。
+#include <glib.h>
+
 extern "C" {
 #include "gerbv.h"
 }
