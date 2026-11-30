@@ -81,12 +81,31 @@ const multi = doc.exportPng({ dpi: 150, region: { minX: 0, minY: 0, maxX: 50, ma
 
 `backend` 常量为 `"pure-js"`。
 
-示例：
+示例（按类别输出到 `examples/out/<category>/`，并同时写出预期）：
 
 ```bash
-node examples/example.js
-# → examples/out/
+npm run example
+# 只跑挖孔 + 曲线：
+node examples/example.js examples/out holes curves
 ```
+
+每个用例生成：
+
+- `<stem>.gbr` / `.png`（钻孔为 `.exc`）
+- `<stem>.expected.json` — 预期说明、`checks`、自动校验结果
+- 汇总：`EXPECTED.md`、`expected-index.json`
+
+| 目录 | 内容 |
+|------|------|
+| `demo/` | 综合概览 |
+| `shapes/` | 基础图元、光圈复用、焊盘阵列、圆角矩形、圆环 |
+| `holes/` | 单孔/多孔/压边/重叠并集/阵列/贴边/弧·贝塞尔重叠 |
+| `curves/` | 弧·贝塞尔·样条、CW/CCW、花瓣孔、螺旋弧 |
+| `strokes/` | 多段线、变宽、闭合环、线束 |
+| `text/` | 丝印、对齐、多角度 |
+| `colors/` | 层/对象/网络色优先级 |
+| `layers/` | 多层叠图 |
+| `drill/` | Excellon 钻孔、多刀具 |
 
 | API | 说明 |
 |-----|------|
@@ -103,6 +122,17 @@ node examples/example.js
 | `img.exportRs274x()` / `exportDrill()` | 导出 Buffer |
 | `img.exportPng({ dpi?, region?, width?, … })` | 单层 PNG（纯 JS 栅格） |
 | `doc.exportPng` / `exportPngLayers` | 多层 PNG |
+
+## 性能基准
+
+```bash
+npm run bench              # scale=1；PNG 仅跑 png-dense
+npm run bench:png          # 各场景都导出 PNG
+npm run bench:heavy        # scale=2 + 全 PNG
+node scripts/bench.js --scale=4 --png --out=/tmp/gerbv-bench
+```
+
+报告写入 `examples/out/bench/bench-scaleN.json`（终端同步打表）。
 
 ## CI
 

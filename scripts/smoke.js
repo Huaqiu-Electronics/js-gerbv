@@ -195,6 +195,86 @@ if (!text.includes("G36") || !text.includes("MOIN")) {
     console.error("outside hole must not emit LPC");
     process.exit(24);
   }
+
+  // 重叠孔应并集：重叠区不得「负负得正」留下铜皮
+  const { unionHoles, sanitizeHoles, pointInPoly } = require("../lib/fill-holes.js");
+  const h1 = [
+    { x: 2, y: 2 },
+    { x: 6, y: 2 },
+    { x: 6, y: 6 },
+    { x: 2, y: 6 },
+  ];
+  const h2 = [
+    { x: 4, y: 4 },
+    { x: 8, y: 4 },
+    { x: 8, y: 8 },
+    { x: 4, y: 8 },
+  ];
+  const merged = unionHoles([h1, h2]);
+  if (merged.length !== 1) {
+    console.error("overlapping holes should union to 1 ring", merged.length);
+    process.exit(29);
+  }
+  if (!pointInPoly(5, 5, merged[0]) || !pointInPoly(3, 3, merged[0]) || !pointInPoly(7, 7, merged[0])) {
+    console.error("union hole missing expected interior points");
+    process.exit(30);
+  }
+
+  // 端到端：两重叠圆孔 + 外环 → sanitize 后 1 环；重叠中心在孔内
+  const outerSq = [
+    { x: 0, y: 0 },
+    { x: 20, y: 0 },
+    { x: 20, y: 20 },
+    { x: 0, y: 20 },
+  ];
+  function circleRing(cx, cy, r, n = 48) {
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const a = (2 * Math.PI * i) / n;
+      pts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+    }
+    return pts;
+  }
+  const cA = circleRing(8, 10, 3);
+  const cB = circleRing(11, 10, 3); // 与 cA 重叠
+  const sanitized = sanitizeHoles(outerSq, [cA, cB]);
+  if (sanitized.length !== 1) {
+    console.error("sanitize overlapping circles → 1 hole, got", sanitized.length);
+    process.exit(31);
+  }
+  if (!pointInPoly(9.5, 10, sanitized[0])) {
+    console.error("overlap center should be inside union hole");
+    process.exit(32);
+  }
+
+  const imgOv = gerbv.createImage({ unit: "mm", precision: 6 });
+  imgOv.setLayerColor("#ff00ff");
+  const pov = imgOv.addRect(0, 0, 20, 20);
+  pov.addCircleHole(8, 10, 6);
+  pov.addCircleHole(11, 10, 6);
+  pov.endArea();
+  const pngOv = imgOv.exportPng({
+    dpi: 50,
+    region: { x: 0, y: 0, width: 20, height: 20 },
+    padding: 0,
+    background: "#000000",
+  });
+  // 重叠中心约 (9.5,10) → 像素应接近背景黑，而非品红铜皮
+  {
+    const { PNG } = require("pngjs");
+    const decoded = PNG.sync.read(pngOv);
+    const px = Math.min(decoded.width - 1, Math.round((9.5 / 20) * decoded.width));
+    const py = Math.min(decoded.height - 1, Math.round((1 - 10 / 20) * decoded.height)); // Y flip
+    const i = (decoded.width * py + px) << 2;
+    const r = decoded.data[i];
+    const g = decoded.data[i + 1];
+    const b = decoded.data[i + 2];
+    // 品红铜皮约 (255,0,255)；挖空应为近黑
+    if (r > 40 && b > 40 && g < 80) {
+      console.error("overlap pixel still copper (负负得正)", { r, g, b, px, py });
+      process.exit(33);
+    }
+  }
 }
 img.setLayerColor("#00aaff");
 const png = img.exportPng({

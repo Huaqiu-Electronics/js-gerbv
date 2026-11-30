@@ -19,7 +19,10 @@
   "scripts": {
     "smoke": "node scripts/smoke.js",
     "test": "node scripts/smoke.js",
-    "example": "node examples/example.js"
+    "example": "node examples/example.js",
+    "bench": "node scripts/bench.js",
+    "bench:png": "node scripts/bench.js --png",
+    "bench:heavy": "node scripts/bench.js --scale=2 --png"
   },
   "publishConfig": {
     "access": "public"
