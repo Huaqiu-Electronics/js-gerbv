@@ -1,10 +1,10 @@
-# tag v*：把仓库内已提交的 prebuilds 打成 GitHub Release 资产
+# tag v*：发布 GitHub Release 并尝试 npm publish
 name: release
 
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
 
 permissions:
   contents: write
@@ -15,26 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Pack prebuild archives
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          mkdir -p dist-release
-          if [ ! -d prebuilds ] || [ -z "$(ls -A prebuilds 2>/dev/null)" ]; then
-            echo "error: no prebuilds/ in repo — commit platform prebuilds before tagging"
-            exit 1
-          fi
-          for d in prebuilds/*/; do
-            key=$(basename "$d")
-            tar -C prebuilds -czf "dist-release/js-gerbv-${TAG}-${key}.tar.gz" "$key"
-            echo "packed $key"
-          done
-          ls -la dist-release/
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-release/*
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -46,8 +29,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          registry-url: 'https://registry.npmjs.org'
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
       - name: Publish to npm (requires NPM_TOKEN secret)
         continue-on-error: true
         run: |

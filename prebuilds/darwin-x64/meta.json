@@ -1,9 +1,0 @@
-{
-  "platform": "darwin",
-  "arch": "x64",
-  "key": "darwin-x64",
-  "node": "v25.6.0",
-  "modules": "141",
-  "napi": "10",
-  "packedAt": "2026-11-29T06:30:54.598Z"
-}

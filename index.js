@@ -1,47 +1,18 @@
 /**
- * 加载当前平台的 gerbv_node 原生插件。
+ * 纯 JS Gerber / Excellon / PNG 导出（原 N-API+libgerbv 路径的原地替换）。
  *
  * createPolygon(x,y) / createHole(x,y) / createPolyline(x,y,w)：
  *   起点在 create*；后续 add* 只给下一点 / 终点。
  */
 "use strict";
 
-const fs = require("fs");
-const path = require("path");
 const { addText: drawText } = require("./lib/add-text.js");
 const {
   sampleSplineFrom,
   sampleSplineCmd,
   splineCmd,
 } = require("./lib/spline.js");
-
-function platformKey() {
-  return process.platform + "-" + process.arch;
-}
-
-function candidates() {
-  const key = platformKey();
-  const root = __dirname;
-  return [
-    path.join(root, "prebuilds", key, "gerbv_node.node"),
-    path.join(root, "build", "gerbv_node.node"),
-    path.join(root, "build", "Release", "gerbv_node.node"),
-    path.join(root, "build", "Debug", "gerbv_node.node"),
-  ];
-}
-
-function resolveAddon() {
-  for (const p of candidates()) {
-    if (fs.existsSync(p)) return p;
-  }
-  throw new Error(
-    "gerbv_node.node not found for " +
-      platformKey() +
-      ".\nTried:\n  - " +
-      candidates().join("\n  - ") +
-      "\nBuild: npm run build  (see https://github.com/Huaqiu-Electronics/js-gerbv)"
-  );
-}
+const native = require("./lib/backend");
 
 /** @param {unknown} obj */
 function unwrap(obj) {
@@ -574,13 +545,10 @@ function wrapDocument(native, docOpts) {
   return doc;
 }
 
-const addonPath = resolveAddon();
-const native = require(addonPath);
-
 module.exports = {
   backend: native.backend,
-  __addonPath: addonPath,
-  __platformKey: platformKey(),
+  __addonPath: null,
+  __platformKey: process.platform + "-" + process.arch,
   /**
    * @param {{ unit?: 'inch'|'mm'|'in', precision?: number }} [opts]
    */

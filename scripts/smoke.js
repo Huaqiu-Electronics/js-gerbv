@@ -280,8 +280,6 @@ try {
 console.log(
   "smoke ok backend=",
   gerbv.backend,
-  "path=",
-  gerbv.__addonPath,
   "bytes=",
   buf.length
 );

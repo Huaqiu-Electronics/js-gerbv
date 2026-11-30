@@ -1,9 +1,0 @@
-{
-  "name": "js-gerbv",
-  "version-string": "0.1.2",
-  "dependencies": [
-    "glib",
-    "cairo",
-    "pkgconf"
-  ]
-}
