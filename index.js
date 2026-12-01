@@ -128,8 +128,8 @@ function replayContour(native, imageHandle, cmds, clear) {
 }
 
 /**
- * 多个孔轮廓合并进同一个 CLEAR region（一次 polarity + 一对 G36/G37），
- * 避免铜皮上万孔时每孔单独 createPolygon 导致 nets/内存爆炸。
+ * 每个孔单独 CLEAR region（多次 G36/G37）。
+ * 同区多轮廓是 even-odd，大清铜与热焊盘孔重叠会抵消热连接。
  * @param {object} native
  * @param {unknown} imageHandle
  * @param {object[][]} contours
@@ -137,19 +137,12 @@ function replayContour(native, imageHandle, cmds, clear) {
 function replayClearContours(native, imageHandle, contours) {
   const list = (contours || []).filter((c) => c && c.length >= 2);
   if (!list.length) return;
-  const h = native.createPolygon(imageHandle, true);
   for (let i = 0; i < list.length; i++) {
     const cmds = list[i];
-    const first = cmds[0];
-    if (i === 0) {
-      replayCmdsOnto(native, h, cmds, 0);
-    } else {
-      native.addPolygonContour(h, first.x, first.y);
-      // 起点已由 contour jump 就位，跳过首点
-      replayCmdsOnto(native, h, cmds, 1);
-    }
+    const h = native.createPolygon(imageHandle, true);
+    replayCmdsOnto(native, h, cmds, 0);
+    native.endPolygon(h);
   }
-  native.endPolygon(h);
 }
 
 /**
