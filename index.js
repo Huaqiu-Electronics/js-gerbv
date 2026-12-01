@@ -422,8 +422,8 @@ function wrapImage(native, handle, layerOpts) {
       );
       return img;
     },
-    addLine(x1, y1, x2, y2, width) {
-      native.addLine(handle, x1, y1, x2, y2, width);
+    addLine(x1, y1, x2, y2, width, clear) {
+      native.addLine(handle, x1, y1, x2, y2, width, !!clear);
       return img;
     },
     addArc(cx, cy, x1, y1, x2, y2, width, clockwise) {
