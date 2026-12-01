@@ -326,8 +326,11 @@ function run(gerbv, ctx) {
     pad.endArea();
     savePair("holes", "grid", img, { x: -1, y: -1, width: 32, height: 20 }, {
       title: "矩形内圆孔阵列",
-      expect: ["3×5 互不重叠圆孔", "cut-in 单 G36", "无 %LPC*%"],
-      checks: { noLpc: true, g36: 1, pngMagic: true },
+      expect: [
+        "3×5 互不重叠圆孔",
+        "孔数>8 时走 earcut 三角化（多 G36 dark，无 %LPC*%）",
+      ],
+      checks: { noLpc: true, g36: { min: 1 }, pngMagic: true },
     });
   }
 

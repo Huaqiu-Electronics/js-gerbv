@@ -197,7 +197,7 @@ if (!text.includes("G36") || !text.includes("MOIN")) {
   }
 
   // 重叠孔应并集：重叠区不得「负负得正」留下铜皮
-  const { unionHoles, sanitizeHoles, pointInPoly } = require("../lib/fill-holes.js");
+  const { unionHoles, pointInPoly } = require("../lib/fill-holes.js");
   const h1 = [
     { x: 2, y: 2 },
     { x: 6, y: 2 },

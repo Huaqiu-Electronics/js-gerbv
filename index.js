@@ -83,13 +83,13 @@ function seedCircleRingCmds(cx, cy, d, w, segments) {
  * @param {object[]} cmds
  * @param {boolean} clear
  */
-function replayContour(native, imageHandle, cmds, clear) {
-  if (!cmds.length) return;
-  const h = native.createPolygon(imageHandle, !!clear);
+function replayCmdsOnto(native, h, cmds, fromIdx) {
   let curX = 0;
   let curY = 0;
   let has = false;
-  for (const c of cmds) {
+  const start = fromIdx | 0;
+  for (let i = start; i < cmds.length; i++) {
+    const c = cmds[i];
     if (c.t === "L") {
       native.addPolygonLine(h, c.x, c.y);
       curX = c.x;
@@ -99,20 +99,54 @@ function replayContour(native, imageHandle, cmds, clear) {
       native.addPolygonArc(h, c.cx, c.cy, c.x, c.y, !!c.cw);
       curX = c.x;
       curY = c.y;
+      has = true;
     } else if (c.t === "B2") {
       native.addPolygonBezier2(h, c.c1x, c.c1y, c.x, c.y);
       curX = c.x;
       curY = c.y;
+      has = true;
     } else if (c.t === "B3") {
       native.addPolygonBezier3(h, c.c1x, c.c1y, c.c2x, c.c2y, c.x, c.y);
       curX = c.x;
       curY = c.y;
+      has = true;
     } else if (c.t === "S" && has) {
       for (const p of sampleSplineCmd(curX, curY, c)) {
         native.addPolygonLine(h, p.x, p.y);
         curX = p.x;
         curY = p.y;
       }
+    }
+  }
+}
+
+function replayContour(native, imageHandle, cmds, clear) {
+  if (!cmds.length) return;
+  const h = native.createPolygon(imageHandle, !!clear);
+  replayCmdsOnto(native, h, cmds, 0);
+  native.endPolygon(h);
+}
+
+/**
+ * 多个孔轮廓合并进同一个 CLEAR region（一次 polarity + 一对 G36/G37），
+ * 避免铜皮上万孔时每孔单独 createPolygon 导致 nets/内存爆炸。
+ * @param {object} native
+ * @param {unknown} imageHandle
+ * @param {object[][]} contours
+ */
+function replayClearContours(native, imageHandle, contours) {
+  const list = (contours || []).filter((c) => c && c.length >= 2);
+  if (!list.length) return;
+  const h = native.createPolygon(imageHandle, true);
+  for (let i = 0; i < list.length; i++) {
+    const cmds = list[i];
+    const first = cmds[0];
+    if (i === 0) {
+      replayCmdsOnto(native, h, cmds, 0);
+    } else {
+      native.addPolygonContour(h, first.x, first.y);
+      // 起点已由 contour jump 就位，跳过首点
+      replayCmdsOnto(native, h, cmds, 1);
     }
   }
   native.endPolygon(h);
@@ -232,11 +266,22 @@ function wrapRegion(native, imageHandle, seedOuter) {
     endArea() {
       if (finished) return;
       finished = true;
+      // 超多孔：直接写 RS-274X 片段，不经 nets（铜皮上万孔否则 OOM）
+      const TRUST = 32;
+      if (
+        holes.length >= TRUST &&
+        typeof native.appendRegionLpc === "function"
+      ) {
+        native.appendRegionLpc(imageHandle, outerCmds, holes);
+        return;
+      }
       const draw = (cmds, clear) =>
         replayContour(native, imageHandle, cmds, !!clear);
+      const drawClearContours = (list) =>
+        replayClearContours(native, imageHandle, list);
       // 有孔：sanitize 后外环 dark + 孔 %LPC*%（规范推荐；同 G36 多轮廓是并集不能挖空）
       if (holes.length) {
-        fillWithHolesNoLpc(draw, outerCmds, holes);
+        fillWithHolesNoLpc(draw, outerCmds, holes, null, drawClearContours);
         return;
       }
       replayContour(native, imageHandle, outerCmds, false);
@@ -453,6 +498,18 @@ function wrapImage(native, handle, layerOpts) {
      */
     addText(x, y, text, textOpts) {
       return drawText(img, x, y, text, textOpts);
+    },
+    /**
+     * 外环 DARK + 多孔 CLEAR，直接写 RS-274X（不经 nets）。
+     * @param {object[]} outerCmds
+     * @param {object[][]} [holeCmdsList]
+     */
+    appendRegionLpc(outerCmds, holeCmdsList) {
+      if (typeof native.appendRegionLpc !== "function") {
+        throw new Error("appendRegionLpc not supported by backend");
+      }
+      native.appendRegionLpc(handle, outerCmds, holeCmdsList || []);
+      return img;
     },
     exportRs274x() {
       return native.exportRs274x(handle);
