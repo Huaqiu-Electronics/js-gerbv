@@ -32,7 +32,7 @@ function run(gerbv, ctx) {
       "导出为有效 RS-274X + PNG",
     ],
     checks: {
-      mustInclude: ["%MOIN*%"],
+      mustInclude: ["%MOMM*%"],
       pngMagic: true,
     },
   });
@@ -67,7 +67,7 @@ function run(gerbv, ctx) {
         "LEFT/CENTER/RIGHT 锚点对齐对照",
         "左下中文多行系统字体",
       ],
-      checks: { mustInclude: ["%MOIN*%"], pngMagic: true },
+      checks: { mustInclude: ["%MOMM*%"], pngMagic: true },
     });
   }
 

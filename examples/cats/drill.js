@@ -31,12 +31,12 @@ function run(gerbv, ctx) {
     {
       title: "Excellon 钻孔",
       expect: [
-        "M48 / INCH,TZ 头",
+        "M48 / METRIC,TZ 头",
         "按孔径定义刀具 TnC…，同径复用",
         "击打坐标 X…Y…；可视化 PNG 同坐标 flash",
       ],
       checks: {
-        mustInclude: ["M48", "INCH,TZ", "M30"],
+        mustInclude: ["M48", "METRIC,TZ", "M30"],
         drillTools: true,
         pngMagic: true,
       },

@@ -55,10 +55,10 @@ function run(gerbv, ctx) {
       "左侧多段线含直线、圆弧、B 样条描边",
       "中间带样条孔的填充多边形（cut-in，无 %LPC*%）",
       "右侧圆环为两段半圆弧描边（无 G36）+ 中心 flash",
-      "导出单位 inch（%MOIN*%）",
+      "导出单位 mm（%MOMM*%）",
     ],
     checks: {
-      mustInclude: ["%MOIN*%", "G36*", "G03", "G75*"],
+      mustInclude: ["%MOMM*%", "G36*", "G03", "G75*"],
       noLpc: true,
       g36: { min: 1 },
       pngMagic: true,

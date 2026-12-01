@@ -75,7 +75,7 @@ const copper = doc.createLayer({ name: "F.Cu", color: "#d4b21a", zIndex: 5 });
 const multi = doc.exportPng({ dpi: 150, region: { minX: 0, minY: 0, maxX: 50, maxY: 30 } });
 ```
 
-输入单位由 `createImage({ unit })` 指定（`inch` 默认 / `mm`）；内部与导出仍为 inch（`%MOIN*%`）。`precision` 为换算到 inch 后保留的小数位。
+输入与导出单位由 `createImage({ unit })` 指定（默认 `mm` → `%MOMM*%`；`inch` → `%MOIN*%`）。坐标与孔径按该单位存储并写出；`precision` 为保留的小数位。PNG 的 `dpi` 仍按物理 inch 换算。
 
 颜色优先级（绘制时写入每个图元）：**网络色 > 对象色 > 层色**。
 

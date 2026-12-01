@@ -6,12 +6,13 @@ const gerbv = require("../index.js");
 
 {
   const img = gerbv.createImage();
-  const pl = img.createPolyline(0, 0, 0.01);
-  pl.addPolylineLine(0.5, 0).addPolylineLine(0.5, 0.2);
+  const pl = img.createPolyline(0, 0, 0.25);
+  pl.addPolylineLine(12.7, 0).addPolylineLine(12.7, 5);
   pl.endPolyline();
   const buf = img.exportRs274x();
-  if (!buf || buf.length < 32) {
-    console.error("inch polyline failed");
+  const t = buf.toString("utf8");
+  if (!buf || buf.length < 32 || !t.includes("%MOMM*%")) {
+    console.error("default-mm polyline/MOMM failed");
     process.exit(1);
   }
 }
@@ -92,8 +93,8 @@ if (!buf || buf.length < 32) {
 }
 const text = buf.toString("utf8");
 // 带孔：sanitize 后 H/V cut-in 单轮廓挖空（不依赖 LPC；兼容 onlinegerberviewer）
-if (!text.includes("G36") || !text.includes("MOIN")) {
-  console.error("missing G36/MOIN");
+if (!text.includes("G36") || !text.includes("MOMM")) {
+  console.error("missing G36/MOMM");
   process.exit(2);
 }
 {

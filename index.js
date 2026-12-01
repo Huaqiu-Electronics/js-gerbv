@@ -449,6 +449,33 @@ function wrapImage(native, handle, layerOpts) {
       native.addFlashCircle(handle, x, y, diam);
       return img;
     },
+    addFlashRect(x, y, width, height) {
+      if (typeof native.addFlashRect === "function") {
+        native.addFlashRect(handle, x, y, width, height);
+      } else {
+        // fallback: corner-based rect flash via legacy addRect aperture path
+        native.addRect(handle, x - width / 2, y - height / 2, width, height);
+      }
+      return img;
+    },
+    addFlashObround(x, y, width, height) {
+      if (typeof native.addFlashObround === "function") {
+        native.addFlashObround(handle, x, y, width, height);
+      } else {
+        native.addFlashCircle(handle, x, y, Math.min(width, height));
+      }
+      return img;
+    },
+    addFlashRoundRect(x, y, width, height, radius) {
+      if (typeof native.addFlashRoundRect === "function") {
+        native.addFlashRoundRect(handle, x, y, width, height, radius);
+      } else if (typeof native.addFlashRect === "function") {
+        native.addFlashRect(handle, x, y, width, height);
+      } else {
+        native.addRect(handle, x - width / 2, y - height / 2, width, height);
+      }
+      return img;
+    },
     addRect(x, y, width, height) {
       return wrapRegion(native, handle, seedRectCmds(x, y, width, height));
     },
