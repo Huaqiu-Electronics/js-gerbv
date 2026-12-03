@@ -459,13 +459,19 @@ function wrapImage(native, handle, layerOpts) {
       }
       return img;
     },
-    addFlashRoundRect(x, y, width, height, radius) {
+    addFlashRoundRect(x, y, width, height, radius, opts) {
       if (typeof native.addFlashRoundRect === "function") {
-        native.addFlashRoundRect(handle, x, y, width, height, radius);
+        native.addFlashRoundRect(handle, x, y, width, height, radius, opts);
       } else if (typeof native.addFlashRect === "function") {
         native.addFlashRect(handle, x, y, width, height);
       } else {
         native.addRect(handle, x - width / 2, y - height / 2, width, height);
+      }
+      return img;
+    },
+    addFlashFreePoly(x, y, pts, rotationDeg) {
+      if (typeof native.addFlashFreePoly === "function") {
+        native.addFlashFreePoly(handle, x, y, pts, rotationDeg || 0);
       }
       return img;
     },
@@ -478,7 +484,22 @@ function wrapImage(native, handle, layerOpts) {
     addCircleRing(cx, cy, d, w) {
       if (!(typeof d === "number" && d > 0)) return img;
       if (!(typeof w === "number" && w > 0) || w >= d / 2) {
-        wrapRegion(native, handle, seedCircleCmds(cx, cy, d)).endArea();
+        // 线宽盖满内孔 → 实心圆：对齐 KiCad 折线圆
+        // （路径半径=stroke/2、孔径=stroke；jetson 圆 rPath=0.0625,C=0.125,16 段）。
+        const plotW = d / 2;
+        const rPath = plotW / 2;
+        // KiCad：自 (+r,0) 顺时针 16 段折线（与 plot 坐标一致）。
+        const n = 16;
+        let px = cx + rPath;
+        let py = cy;
+        for (let i = 1; i <= n; i++) {
+          const a = (-i * 2 * Math.PI) / n;
+          const qx = cx + rPath * Math.cos(a);
+          const qy = cy + rPath * Math.sin(a);
+          native.addLine(handle, px, py, qx, qy, plotW);
+          px = qx;
+          py = qy;
+        }
         return img;
       }
       // 中径圆孔径描边（两段半圆）：无 G36/LPC，避免折线闭合缝与三角细缝
