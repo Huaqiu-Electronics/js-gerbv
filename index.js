@@ -438,40 +438,46 @@ function wrapImage(native, handle, layerOpts) {
       native.addBezier3(handle, x1, y1, c1x, c1y, c2x, c2y, x2, y2, width);
       return img;
     },
-    addFlashCircle(x, y, diam) {
-      native.addFlashCircle(handle, x, y, diam);
+    addFlashCircle(x, y, diam, clear) {
+      native.addFlashCircle(handle, x, y, diam, clear);
       return img;
     },
-    addFlashRect(x, y, width, height) {
+    addFlashRect(x, y, width, height, clear) {
       if (typeof native.addFlashRect === "function") {
-        native.addFlashRect(handle, x, y, width, height);
+        native.addFlashRect(handle, x, y, width, height, clear);
       } else {
         // fallback: corner-based rect flash via legacy addRect aperture path
         native.addRect(handle, x - width / 2, y - height / 2, width, height);
       }
       return img;
     },
-    addFlashObround(x, y, width, height) {
+    addFlashObround(x, y, width, height, clear) {
       if (typeof native.addFlashObround === "function") {
-        native.addFlashObround(handle, x, y, width, height);
+        native.addFlashObround(handle, x, y, width, height, clear);
       } else {
         native.addFlashCircle(handle, x, y, Math.min(width, height));
       }
       return img;
     },
-    addFlashRoundRect(x, y, width, height, radius, opts) {
+    addFlashRoundRect(x, y, width, height, radius, opts, clear) {
       if (typeof native.addFlashRoundRect === "function") {
-        native.addFlashRoundRect(handle, x, y, width, height, radius, opts);
+        native.addFlashRoundRect(handle, x, y, width, height, radius, opts, clear);
       } else if (typeof native.addFlashRect === "function") {
-        native.addFlashRect(handle, x, y, width, height);
+        native.addFlashRect(handle, x, y, width, height, clear);
       } else {
         native.addRect(handle, x - width / 2, y - height / 2, width, height);
       }
       return img;
     },
-    addFlashFreePoly(x, y, pts, rotationDeg) {
+    addFlashFreePoly(x, y, pts, rotationDeg, clear) {
       if (typeof native.addFlashFreePoly === "function") {
-        native.addFlashFreePoly(handle, x, y, pts, rotationDeg || 0);
+        native.addFlashFreePoly(handle, x, y, pts, rotationDeg || 0, clear);
+      }
+      return img;
+    },
+    restoreDarkPolarity() {
+      if (typeof native.restoreDarkPolarity === "function") {
+        native.restoreDarkPolarity(handle);
       }
       return img;
     },
