@@ -31,8 +31,7 @@
     "index.js",
     "lib/**",
     "README.md",
-    "LICENSE",
-    "examples/**"
+    "LICENSE"
   ],
   "dependencies": {
     "earcut": "^3.2.4",
