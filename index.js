@@ -469,6 +469,14 @@ function wrapImage(native, handle, layerOpts) {
       }
       return img;
     },
+    addFlashRotRect(x, y, width, height, rotationDeg, clear) {
+      if (typeof native.addFlashRotRect === "function") {
+        native.addFlashRotRect(handle, x, y, width, height, rotationDeg || 0, clear);
+      } else if (typeof native.addFlashRect === "function") {
+        native.addFlashRect(handle, x, y, width, height, clear);
+      }
+      return img;
+    },
     addFlashFreePoly(x, y, pts, rotationDeg, clear) {
       if (typeof native.addFlashFreePoly === "function") {
         native.addFlashFreePoly(handle, x, y, pts, rotationDeg || 0, clear);
