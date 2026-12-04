@@ -1,6 +1,6 @@
 {
   "name": "@huaqiu/js-gerbv",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Pure JS/TS-friendly Gerber RS-274X / Excellon / PNG export from geometry",
   "license": "GPL-2.0-or-later",
   "repository": {
