@@ -558,12 +558,13 @@ function wrapImage(native, handle, layerOpts) {
      * 外环 DARK + 多孔 CLEAR，直接写 RS-274X（不经 nets）。
      * @param {object[]} outerCmds
      * @param {object[][]} [holeCmdsList]
+     * @param {{ collapseNearCircle?: boolean }} [opts]
      */
-    appendRegionLpc(outerCmds, holeCmdsList) {
+    appendRegionLpc(outerCmds, holeCmdsList, opts) {
       if (typeof native.appendRegionLpc !== "function") {
         throw new Error("appendRegionLpc not supported by backend");
       }
-      native.appendRegionLpc(handle, outerCmds, holeCmdsList || []);
+      native.appendRegionLpc(handle, outerCmds, holeCmdsList || [], opts);
       return img;
     },
     exportRs274x() {
