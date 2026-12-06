@@ -5,6 +5,47 @@
 const gerbv = require("../index.js");
 
 {
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const opentype = require("opentype.js");
+  const { addText } = require("../lib/add-text.js");
+  const outline = new opentype.Path();
+  for (const [lo, hi] of [[0, 1000], [200, 800], [400, 600]]) {
+    outline.moveTo(lo, lo);
+    outline.lineTo(hi, lo);
+    outline.lineTo(hi, hi);
+    outline.lineTo(lo, hi);
+    outline.close();
+  }
+  const font = new opentype.Font({
+    familyName: "Nested contour test",
+    styleName: "Regular",
+    unitsPerEm: 1000,
+    ascender: 1000,
+    descender: 0,
+    glyphs: [
+      new opentype.Glyph({ name: ".notdef", advanceWidth: 1000 }),
+      new opentype.Glyph({ name: "A", unicode: 65, advanceWidth: 1000, path: outline }),
+    ],
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "js-gerbv-smoke-"));
+  try {
+    const fontFile = path.join(dir, "nested.otf");
+    fs.writeFileSync(fontFile, Buffer.from(font.toArrayBuffer()));
+    const polarities = [];
+    addText({ __drawContour: (_, clear) => polarities.push(clear) }, 0, 0, "A", {
+      fontFile,
+      layout: "altium",
+    });
+    assert.deepEqual(polarities, [false, true, false]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+{
   const img = gerbv.createImage();
   const pl = img.createPolyline(0, 0, 0.25);
   pl.addPolylineLine(12.7, 0).addPolylineLine(12.7, 5);

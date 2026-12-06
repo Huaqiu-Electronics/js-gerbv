@@ -13,3 +13,4 @@ npm-debug.log*
 .idea/
 CMakeCache.txt
 CMakeFiles/
+scripts/ft-glyph-outline
