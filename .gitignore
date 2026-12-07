@@ -13,4 +13,6 @@ npm-debug.log*
 .idea/
 CMakeCache.txt
 CMakeFiles/
+scripts/ct-glyph-outline
+scripts/ft-bitmap-outline
 scripts/ft-glyph-outline

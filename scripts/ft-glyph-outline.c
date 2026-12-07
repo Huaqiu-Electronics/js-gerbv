@@ -23,9 +23,52 @@ static int cubic(const FT_Vector *p, const FT_Vector *q, const FT_Vector *r, voi
            p->x/64.,-p->y/64.,q->x/64.,-q->y/64.,r->x/64.,-r->y/64.);
     return 0;
 }
+
+/* TrueType on-curve polyline（含连续 off 的隐含 on 中点），近似 GDI 折线口径。 */
+static void emit_oncurve_polyline(FT_Outline *o) {
+    for (int ci = 0; ci < o->n_contours; ci++) {
+        int start = (ci == 0) ? 0 : (o->contours[ci - 1] + 1);
+        int end = o->contours[ci];
+        if (end < start) continue;
+        int n = end - start + 1;
+        /* collect on-curve vertices with implied midpoints */
+        double xs[4096], ys[4096];
+        int nout = 0;
+        for (int k = 0; k < n && nout < 4090; k++) {
+            int i = start + k;
+            int on = o->tags[i] & 1;
+            double x = o->points[i].x / 64.0;
+            double y = -o->points[i].y / 64.0;
+            if (on) {
+                xs[nout] = x; ys[nout] = y; nout++;
+            } else {
+                int prev = start + ((k - 1 + n) % n);
+                int next = start + ((k + 1) % n);
+                int prev_on = o->tags[prev] & 1;
+                int next_on = o->tags[next] & 1;
+                /* consecutive offs: emit midpoint as on (once, when looking at second) */
+                if (!prev_on) {
+                    double px = o->points[prev].x / 64.0;
+                    double py = -o->points[prev].y / 64.0;
+                    xs[nout] = (px + x) / 2.0;
+                    ys[nout] = (py + y) / 2.0;
+                    nout++;
+                }
+                (void)next_on;
+            }
+        }
+        if (nout < 2) continue;
+        printf(",{\"type\":\"M\",\"x\":%.8f,\"y\":%.8f}", xs[0], ys[0]);
+        for (int i = 1; i < nout; i++)
+            printf(",{\"type\":\"L\",\"x\":%.8f,\"y\":%.8f}", xs[i], ys[i]);
+        /* close */
+        printf(",{\"type\":\"L\",\"x\":%.8f,\"y\":%.8f}", xs[0], ys[0]);
+    }
+}
+
 int main(int argc, char **argv) {
     /* font ppem interpreter target
-       target: 0=normal 1=mono 2=light 3=lcd 4=nohint */
+       target: 0=normal 1=mono 2=light 3=lcd 4=nohint 5=oncurve-polyline */
     if (argc != 5) return 1;
     FT_Library ft; FT_Face face;
     if (FT_Init_FreeType(&ft)) return 2;
@@ -40,6 +83,8 @@ int main(int argc, char **argv) {
     else if (target == 2) flags |= FT_LOAD_TARGET_LIGHT;
     else if (target == 3) flags |= FT_LOAD_TARGET_LCD;
     else if (target == 4) flags |= FT_LOAD_NO_HINTING;
+    else if (target == 5) flags |= FT_LOAD_TARGET_NORMAL;
+    else if (target == 6) { flags |= FT_LOAD_FORCE_AUTOHINT | FT_LOAD_TARGET_NORMAL; }
     else flags |= FT_LOAD_TARGET_NORMAL;
     printf("{");
     for (unsigned c=32;c<=8212;c++) {
@@ -47,7 +92,10 @@ int main(int argc, char **argv) {
         if (FT_Load_Char(face, c, flags)) return 5;
         if(c!=32) printf(",");
         printf("\"%u\":{\"advance\":%.8f,\"commands\":[null",c, face->glyph->advance.x/64.);
-        FT_Outline_Decompose(&face->glyph->outline, &funcs, NULL);
+        if (target == 5)
+            emit_oncurve_polyline(&face->glyph->outline);
+        else
+            FT_Outline_Decompose(&face->glyph->outline, &funcs, NULL);
         printf("]}");
     }
     printf("}\n");
