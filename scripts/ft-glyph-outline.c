@@ -5,6 +5,7 @@
 #include FT_FREETYPE_H
 #include FT_MODULE_H
 #include FT_OUTLINE_H
+#include FT_SYNTHESIS_H
 
 static int point(const FT_Vector *p, void *u) {
     char *command = u;
@@ -67,18 +68,21 @@ static void emit_oncurve_polyline(FT_Outline *o) {
 }
 
 int main(int argc, char **argv) {
-    /* font ppem interpreter target
-       target: 0=normal 1=mono 2=light 3=lcd 4=nohint 5=oncurve-polyline */
-    if (argc != 5) return 1;
+    /* font ppem interpreter target [embolden_26_6]
+       target: 0=normal 1=mono 2=light 3=lcd 4=nohint 5=oncurve-polyline
+       embolden_26_6: optional FT_GlyphSlot_Embolden strength (0=off; AD003 Open Sans bold) */
+    if (argc != 5 && argc != 6) return 1;
     FT_Library ft; FT_Face face;
     if (FT_Init_FreeType(&ft)) return 2;
     FT_UInt version = atoi(argv[3]);
     FT_Property_Set(ft, "truetype", "interpreter-version", &version);
     if (FT_New_Face(ft, argv[1], 0, &face)) return 3;
-    if (FT_Set_Pixel_Sizes(face, 0, atoi(argv[2]))) return 4;
+    int ppem = atoi(argv[2]);
+    if (FT_Set_Pixel_Sizes(face, 0, ppem)) return 4;
     FT_Outline_Funcs funcs = { move, line, quad, cubic, 0, 0 };
     FT_Int32 flags = FT_LOAD_NO_BITMAP;
     int target = atoi(argv[4]);
+    FT_Pos embolden = (argc >= 6) ? (FT_Pos)atoi(argv[5]) : 0;
     if (target == 1) flags |= FT_LOAD_TARGET_MONO;
     else if (target == 2) flags |= FT_LOAD_TARGET_LIGHT;
     else if (target == 3) flags |= FT_LOAD_TARGET_LCD;
@@ -90,6 +94,8 @@ int main(int argc, char **argv) {
     for (unsigned c=32;c<=8212;c++) {
         if (c>127 && c<8192) continue;
         if (FT_Load_Char(face, c, flags)) return 5;
+        /* strength in 26.6 font units (≈ ppem×64/24 for GDI-ish fake bold). */
+        if (embolden > 0) FT_Outline_Embolden(&face->glyph->outline, embolden);
         if(c!=32) printf(",");
         printf("\"%u\":{\"advance\":%.8f,\"commands\":[null",c, face->glyph->advance.x/64.);
         if (target == 5)
