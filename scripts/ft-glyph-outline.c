@@ -68,9 +68,9 @@ static void emit_oncurve_polyline(FT_Outline *o) {
 }
 
 int main(int argc, char **argv) {
-    /* font ppem interpreter target [embolden_26_6]
+    /* font ppem interpreter target [embolden_26_6|embX,embY]
        target: 0=normal 1=mono 2=light 3=lcd 4=nohint 5=oncurve-polyline
-       embolden_26_6: optional FT_GlyphSlot_Embolden strength (0=off; AD003 Open Sans bold) */
+       embolden: optional isotropic FT_Outline_Embolden, or "x,y" → EmboldenXY */
     if (argc != 5 && argc != 6) return 1;
     FT_Library ft; FT_Face face;
     if (FT_Init_FreeType(&ft)) return 2;
@@ -82,7 +82,17 @@ int main(int argc, char **argv) {
     FT_Outline_Funcs funcs = { move, line, quad, cubic, 0, 0 };
     FT_Int32 flags = FT_LOAD_NO_BITMAP;
     int target = atoi(argv[4]);
-    FT_Pos embolden = (argc >= 6) ? (FT_Pos)atoi(argv[5]) : 0;
+    FT_Pos embX = 0, embY = 0;
+    if (argc >= 6) {
+        const char *e = argv[5];
+        const char *comma = strchr(e, ',');
+        if (comma) {
+            embX = (FT_Pos)atoi(e);
+            embY = (FT_Pos)atoi(comma + 1);
+        } else {
+            embX = embY = (FT_Pos)atoi(e);
+        }
+    }
     if (target == 1) flags |= FT_LOAD_TARGET_MONO;
     else if (target == 2) flags |= FT_LOAD_TARGET_LIGHT;
     else if (target == 3) flags |= FT_LOAD_TARGET_LCD;
@@ -95,7 +105,24 @@ int main(int argc, char **argv) {
         if (c>127 && c<8192) continue;
         if (FT_Load_Char(face, c, flags)) return 5;
         /* strength in 26.6 font units (≈ ppem×64/24 for GDI-ish fake bold). */
-        if (embolden > 0) FT_Outline_Embolden(&face->glyph->outline, embolden);
+        if (embX != 0 || embY != 0) {
+            if (embX == embY) FT_Outline_Embolden(&face->glyph->outline, embX);
+            else FT_Outline_EmboldenXY(&face->glyph->outline, embX, embY);
+            /* Outline_Embolden 不改 advance。AD003 A/B：+embX 全量→49、1/8→7.1，均差于
+               不加（3.19）；默认不改。FT_EMBOLDEN_ADV_NUM/DEN>0 时再加 emb*num/den。 */
+            {
+                const char *num_s = getenv("FT_EMBOLDEN_ADV_NUM");
+                const char *den_s = getenv("FT_EMBOLDEN_ADV_DEN");
+                int num = num_s ? atoi(num_s) : 0;
+                int den = den_s ? atoi(den_s) : 1;
+                if (den <= 0) den = 1;
+                if (num > 0) {
+                    face->glyph->advance.x += (embX * num) / den;
+                    if (face->glyph->advance.y)
+                        face->glyph->advance.y += (embY * num) / den;
+                }
+            }
+        }
         if(c!=32) printf(",");
         printf("\"%u\":{\"advance\":%.8f,\"commands\":[null",c, face->glyph->advance.x/64.);
         if (target == 5)
