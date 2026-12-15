@@ -459,9 +459,20 @@ function wrapImage(native, handle, layerOpts) {
       }
       return img;
     },
-    addFlashHorizOval(cx, cy, width, x1, y1, x2, y2, clear) {
+    addFlashHorizOval(cx, cy, width, x1, y1, x2, y2, optsOrClear, clear) {
       if (typeof native.addFlashHorizOval === "function") {
-        native.addFlashHorizOval(handle, cx, cy, width, x1, y1, x2, y2, clear);
+        native.addFlashHorizOval(
+          handle,
+          cx,
+          cy,
+          width,
+          x1,
+          y1,
+          x2,
+          y2,
+          optsOrClear,
+          clear,
+        );
       } else {
         native.addFlashCircle(handle, cx, cy, width);
       }
@@ -497,6 +508,62 @@ function wrapImage(native, handle, layerOpts) {
     addFlashFreePoly(x, y, pts, rotationDeg, clear) {
       if (typeof native.addFlashFreePoly === "function") {
         native.addFlashFreePoly(handle, x, y, pts, rotationDeg || 0, clear);
+      }
+      return img;
+    },
+    addFlashThermal(x, y, outerDiam, innerDiam, gapMm, rotationDeg, clear) {
+      if (typeof native.addFlashThermal === "function") {
+        native.addFlashThermal(
+          handle,
+          x,
+          y,
+          outerDiam,
+          innerDiam,
+          gapMm,
+          rotationDeg == null ? 45 : rotationDeg,
+          clear,
+        );
+      } else if (typeof native.addFlashCircle === "function") {
+        // 无 THD 时退化为外径整圆 CLEAR（负片开窗下界）。
+        native.addFlashCircle(handle, x, y, outerDiam, clear);
+      }
+      return img;
+    },
+    addFlashThermalOval(
+      x,
+      y,
+      hubW,
+      hubH,
+      airgapMm,
+      conductorMm,
+      rotationDeg,
+      clear,
+    ) {
+      if (typeof native.addFlashThermalOval === "function") {
+        native.addFlashThermalOval(
+          handle,
+          x,
+          y,
+          hubW,
+          hubH,
+          airgapMm,
+          conductorMm,
+          rotationDeg == null ? 0 : rotationDeg,
+          clear,
+        );
+      } else if (typeof native.addFlashThermal === "function") {
+        const od = Math.max(hubW, hubH) + 2 * airgapMm;
+        const id = Math.max(hubW, hubH);
+        native.addFlashThermal(
+          handle,
+          x,
+          y,
+          od,
+          id,
+          conductorMm,
+          45,
+          clear,
+        );
       }
       return img;
     },
