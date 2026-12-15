@@ -459,6 +459,14 @@ function wrapImage(native, handle, layerOpts) {
       }
       return img;
     },
+    addFlashHorizOval(cx, cy, width, x1, y1, x2, y2, clear) {
+      if (typeof native.addFlashHorizOval === "function") {
+        native.addFlashHorizOval(handle, cx, cy, width, x1, y1, x2, y2, clear);
+      } else {
+        native.addFlashCircle(handle, cx, cy, width);
+      }
+      return img;
+    },
     addFlashRoundRect(x, y, width, height, radius, opts, clear) {
       if (typeof native.addFlashRoundRect === "function") {
         native.addFlashRoundRect(handle, x, y, width, height, radius, opts, clear);
