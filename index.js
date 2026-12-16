@@ -582,22 +582,15 @@ function wrapImage(native, handle, layerOpts) {
     addCircleRing(cx, cy, d, w) {
       if (!(typeof d === "number" && d > 0)) return img;
       if (!(typeof w === "number" && w > 0) || w >= d / 2) {
-        // 线宽盖满内孔 → 实心圆：对齐 KiCad 折线圆
-        // （路径半径=stroke/2、孔径=stroke；jetson 圆 rPath=0.0625,C=0.125,16 段）。
+        // 线宽盖满内孔 → 实心圆：对齐 KiCad Gerber 两段半圆弧
+        // （路径半径=stroke/2、孔径=stroke；金标 G02+I/J，非 16 段折线）。
         const plotW = d / 2;
         const rPath = plotW / 2;
-        // KiCad：自 (+r,0) 顺时针 16 段折线（与 plot 坐标一致）。
-        const n = 16;
-        let px = cx + rPath;
-        let py = cy;
-        for (let i = 1; i <= n; i++) {
-          const a = (-i * 2 * Math.PI) / n;
-          const qx = cx + rPath * Math.cos(a);
-          const qy = cy + rPath * Math.sin(a);
-          native.addLine(handle, px, py, qx, qy, plotW);
-          px = qx;
-          py = qy;
-        }
+        const x0 = cx + rPath;
+        const y0 = cy;
+        const x1 = cx - rPath;
+        native.addArc(handle, cx, cy, x0, y0, x1, y0, plotW, false);
+        native.addArc(handle, cx, cy, x1, y0, x0, y0, plotW, false);
         return img;
       }
       // 中径圆孔径描边（两段半圆）：无 G36/LPC，避免折线闭合缝与三角细缝
