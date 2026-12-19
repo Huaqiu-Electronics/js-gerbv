@@ -128,6 +128,33 @@ function replayContour(native, imageHandle, cmds, clear) {
 }
 
 /**
+ * Altium 金标 TTF：同一 G36 内外环（D02×2）even-odd 挖孔，无 %LPC*%（AD013/100 Legend）。
+ * @param {object} native
+ * @param {unknown} imageHandle
+ * @param {object[]} outerCmds
+ * @param {object[][]} holeCmdsList
+ */
+function replayEvenOddHoles(native, imageHandle, outerCmds, holeCmdsList) {
+  if (!outerCmds || outerCmds.length < 2) return;
+  if (typeof native.addPolygonContour !== "function") {
+    // 无多轮廓 API：退回单环+LPC 孔。
+    replayContour(native, imageHandle, outerCmds, false);
+    replayClearContours(native, imageHandle, holeCmdsList);
+    return;
+  }
+  const h = native.createPolygon(imageHandle, false);
+  replayCmdsOnto(native, h, outerCmds, 0);
+  for (const hole of holeCmdsList || []) {
+    if (!hole || hole.length < 2) continue;
+    const p0 = hole[0];
+    if (!p0 || typeof p0.x !== "number" || typeof p0.y !== "number") continue;
+    native.addPolygonContour(h, p0.x, p0.y);
+    replayCmdsOnto(native, h, hole, 1);
+  }
+  native.endPolygon(h);
+}
+
+/**
  * 每个孔单独 CLEAR region（多次 G36/G37）。
  * 同区多轮廓是 even-odd，大清铜与热焊盘孔重叠会抵消热连接。
  * @param {object} native
@@ -409,7 +436,7 @@ function wrapImage(native, handle, layerOpts) {
       return img;
     },
     /**
-     * 外环+孔填色（dark + %LPC*%；供 TTF 文字等使用）。
+     * 外环+孔填色（cut-in / earcut / LPC；供 KiCad 等）。
      * @param {object[]} outerCmds
      * @param {object[][]} holeCmdsList
      */
@@ -420,6 +447,15 @@ function wrapImage(native, handle, layerOpts) {
         outerCmds || [],
         holeCmdsList || []
       );
+      return img;
+    },
+    /**
+     * Altium TTF 字腔：单 G36 多轮廓 even-odd（金标 Legend D02=2，无 LPC）。
+     * @param {object[]} outerCmds
+     * @param {object[][]} holeCmdsList
+     */
+    __fillWithHolesEvenOdd(outerCmds, holeCmdsList) {
+      replayEvenOddHoles(native, handle, outerCmds || [], holeCmdsList || []);
       return img;
     },
     addLine(x1, y1, x2, y2, width, clear) {
