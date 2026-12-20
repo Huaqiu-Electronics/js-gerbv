@@ -58,6 +58,25 @@ const gerbv = require("../index.js");
   }
 }
 
+{
+  // 纯 G36（RAW_CHUNK）大坐标须升 FS 整数位，否则 X36 会截断 |x|≥1000。
+  const img = gerbv.createImage({ unit: "mm", precision: 6 });
+  img.appendRegionLpc(
+    [
+      { t: "L", x: 1123.3, y: -778.35 },
+      { t: "L", x: 1125.0, y: -778.35 },
+      { t: "L", x: 1125.0, y: -776.65 },
+      { t: "L", x: 1123.3, y: -776.65 },
+    ],
+    []
+  );
+  const t = img.exportRs274x().toString("utf8");
+  if (!t.includes("%FSLAX46Y46*%") || !t.includes("X1123300000")) {
+    console.error("G36-only FS integer digits failed", t.split("\n").slice(0, 12));
+    process.exit(11);
+  }
+}
+
 const img = gerbv.createImage({ unit: "mm", precision: 6 });
 img.setLayerColor("#888800");
 img.setObjectColor("#ff0000");
@@ -399,6 +418,138 @@ try {
 } catch (_) {
   /* ok */
 }
+{
+  // KiCad stroke tab：对齐到下一 4 列，列宽=字号（0093 B Silk 制表符）。
+  const assert = require("node:assert/strict");
+  const imgTab = gerbv.createImage();
+  const { addText } = require("../lib/add-text.js");
+  addText(imgTab, 0, 0, "A\tB", {
+    height: 1.5,
+    widthScale: 1,
+    strokeWidth: 0.15,
+    layout: "kicad",
+    align: "left",
+    baseline: "bottom",
+  });
+  addText(imgTab, 0, 0, "A B", {
+    height: 1.5,
+    widthScale: 1,
+    strokeWidth: 0.15,
+    layout: "kicad",
+    align: "left",
+    baseline: "bottom",
+  });
+  const tabW = imgTab.__lastTextBounds && imgTab.__lastTextBounds.width;
+  const imgSpace = gerbv.createImage();
+  addText(imgSpace, 0, 0, "A B", {
+    height: 1.5,
+    widthScale: 1,
+    strokeWidth: 0.15,
+    layout: "kicad",
+    align: "left",
+    baseline: "bottom",
+  });
+  const imgTabOnly = gerbv.createImage();
+  addText(imgTabOnly, 0, 0, "A\tB", {
+    height: 1.5,
+    widthScale: 1,
+    strokeWidth: 0.15,
+    layout: "kicad",
+    align: "left",
+    baseline: "bottom",
+  });
+  assert.ok(imgTabOnly.__lastTextBounds.width > imgSpace.__lastTextBounds.width);
+}
+
+{
+  // KiCad TTF (size H W)：字宽 W 独立于字高 H（0365 `1.1 1.0` / `1.8 1.6`）。
+  const assertW = require("node:assert/strict");
+  const fsW = require("node:fs");
+  const { addText: addTextW } = require("../lib/add-text.js");
+  const verdanaW = "/System/Library/Fonts/Supplemental/Verdana.ttf";
+  if (fsW.existsSync(verdanaW)) {
+    const imgSq = gerbv.createImage();
+    addTextW(imgSq, 0, 0, "M", {
+      height: 2,
+      charWidth: 2,
+      widthScale: 1,
+      strokeWidth: 0.15,
+      layout: "kicad",
+      fontFile: verdanaW,
+      align: "left",
+      baseline: "bottom",
+    });
+    const imgNarrow = gerbv.createImage();
+    addTextW(imgNarrow, 0, 0, "M", {
+      height: 2,
+      charWidth: 1,
+      widthScale: 0.5,
+      strokeWidth: 0.15,
+      layout: "kicad",
+      fontFile: verdanaW,
+      align: "left",
+      baseline: "bottom",
+    });
+    assertW.ok(imgNarrow.__lastTextBounds.width < imgSq.__lastTextBounds.width * 0.6);
+    assertW.ok(
+      Math.abs(imgNarrow.__lastTextBounds.height - imgSq.__lastTextBounds.height) < 0.05,
+    );
+  }
+}
+
+{
+  // KiCad TTF 只剥一个尾随空行；`A\n\n` 仍按两行排（0141 knockout 标题）。
+  const assertNl = require("node:assert/strict");
+  const fsNl = require("node:fs");
+  const { addText: addTextNl } = require("../lib/add-text.js");
+  const verdana = "/System/Library/Fonts/Supplemental/Verdana.ttf";
+  if (fsNl.existsSync(verdana)) {
+    const imgOne = gerbv.createImage();
+    addTextNl(imgOne, 0, 0, "A\n", {
+      height: 2,
+      widthScale: 1,
+      strokeWidth: 0.15,
+      layout: "kicad",
+      fontFile: verdana,
+      align: "left",
+      baseline: "bottom",
+    });
+    const imgTwo = gerbv.createImage();
+    addTextNl(imgTwo, 0, 0, "A\n\n", {
+      height: 2,
+      widthScale: 1,
+      strokeWidth: 0.15,
+      layout: "kicad",
+      fontFile: verdana,
+      align: "left",
+      baseline: "bottom",
+    });
+    assertNl.ok(imgOne.__lastTextBounds.height > 2);
+    assertNl.ok(imgTwo.__lastTextBounds.height > imgOne.__lastTextBounds.height);
+  }
+}
+
+{
+  // macOS Helvetica 是 TTC；KiCad FreeType 能读，opentype 不能。
+  const fsTtc = require("node:fs");
+  const assertTtc = require("node:assert/strict");
+  const { addText: addTextTtc } = require("../lib/add-text.js");
+  const ttc = "/System/Library/Fonts/Helvetica.ttc";
+  if (fsTtc.existsSync(ttc)) {
+    const imgTtc = gerbv.createImage();
+    addTextTtc(imgTtc, 0, 0, "A", {
+      height: 1.5,
+      widthScale: 1,
+      strokeWidth: 0.15,
+      layout: "kicad",
+      fontFile: ttc,
+      align: "left",
+      baseline: "bottom",
+    });
+    assertTtc.ok(imgTtc.__lastTextBounds && imgTtc.__lastTextBounds.width > 0);
+  }
+}
+
 console.log(
   "smoke ok backend=",
   gerbv.backend,
