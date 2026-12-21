@@ -6,6 +6,48 @@ const gerbv = require("../index.js");
 
 {
   const assert = require("node:assert/strict");
+  const { addText } = require("../lib/add-text.js");
+  // 对照笔画中心线。框锚点由 AD 导入器定位，局部排版只处理笔宽和字形边界。
+  function frame(text, opts = {}) {
+    const segments = [];
+    addText({ addLine: (...args) => segments.push(args) }, 0, 0, text, {
+      layout: "altium", strokeFont: "default", height: 1, strokeWidth: 0.1,
+      boxWidth: 10, boxHeight: 4, align: "left", valign: "bottom", ...opts,
+    });
+    const xs = segments.flatMap(([x, , u]) => [x, u]);
+    const ys = segments.flatMap(([, y, , v]) => [y, v]);
+    return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  }
+  const near = (v, want) => assert.ok(Math.abs(v - want) < 1e-9, v + " vs " + want);
+  const [left, , bottom] = frame("A_y");
+  near(left, 0.1);
+  near(bottom, 0.1);
+  const [x0, x1, y0, y1] = frame("A_y", { align: "center", valign: "center" });
+  near(x0 + x1, 0);
+  near(y0 + y1, 0);
+  const [rx, , ry] = frame("A_y", {
+    align: "right", valign: "top", mirrorX: true, angle: 90,
+  });
+  near(rx, 0.1);
+  near(ry, 0.1);
+  assert.deepEqual(frame("A\r\n"), frame("A"));
+  near(frame("A\n\n")[2], 0.1 + 1.2 * (6 / 6.00194 + 0.2));
+  // Lowercase ink occupies less than a full cell but must not pull the previous line down.
+  near(frame("A\n aaa")[3], frame("A\n AAA")[3]);
+  assert.deepEqual(frame("A  B C", { boxWidth: 4 }), frame("A  B\nC"));
+  assert.ok(frame("A  B")[1] > frame("A B")[1]);
+  const cap = 6 / 6.00194;
+  near(frame(" A")[0] - left, cap);
+  // 段内折行贴合小写字形上缘，显式换行仍按完整行单元排列。
+  near(frame("A\no")[3] - frame("A o", { boxWidth: 1.5 })[3], 2 / 6.00194);
+  const abWidth = frame("A B")[1] + 0.1;
+  assert.deepEqual(frame("A B", { boxWidth: abWidth }), frame("A B"));
+  assert.deepEqual(frame("A B", { boxWidth: abWidth - 1 / 6.00194 }), frame("A\nB"));
+  near(frame("A\nB", { valign: "center", boxHeight: 1 })[2], -0.4);
+}
+
+{
+  const assert = require("node:assert/strict");
   // Source Newstroke draws 阿 with 12 segments and 宅 with 9.
   const img = gerbv.createImage();
   img.addText(0, 0, "阿宅", { height: 1.5, strokeWidth: 0.18 });
@@ -50,6 +92,27 @@ const gerbv = require("../index.js");
       layout: "altium",
     });
     assert.deepEqual(polarities, [false, true, false]);
+
+    function plotKiCadOutline(text) {
+      const contours = [];
+      const strokes = [];
+      addText({
+        __drawContour: (...args) => contours.push(args),
+        addLine: (...args) => strokes.push(args),
+      }, 0, 0, text, {
+        fontFile, layout: "kicad", height: 1, strokeWidth: 0.15,
+        angle: 90, mirrorX: true, ttfOutlineEngine: "opentype",
+      });
+      return { contours, strokes };
+    }
+    const plain = plotKiCadOutline("A");
+    const marked = plotKiCadOutline("~{A}");
+    assert.ok(plain.contours.length > 0);
+    assert.deepEqual(marked.contours, plain.contours);
+    assert.equal(marked.strokes.length, 1);
+    const [barX0, barY0, barX1, barY1, barWidth] = marked.strokes[0];
+    assert.ok(Math.abs(barX0 - barX1) < 1e-9 && barY1 < barY0);
+    assert.equal(barWidth, 0.15);
 
     // A long knockout label must preserve artwork beneath its letter holes.
     const knockout = gerbv.createImage({ unit: "mm", precision: 6 });

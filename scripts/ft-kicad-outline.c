@@ -123,7 +123,7 @@ static void dump_contours(double gscale, double scale1mm) {
 }
 
 static int shape_text(FT_Face face, const char *text, double gscale, double scale1mm,
-                      FT_Outline_Funcs *funcs) {
+                      FT_Outline_Funcs *funcs, int synthetic_bold) {
     hb_buffer_t *buf = hb_buffer_create();
     hb_buffer_add_utf8(buf, text, -1, 0, -1);
     hb_buffer_guess_segment_properties(buf);
@@ -139,6 +139,8 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
     for (unsigned i = 0; i < n; i++) {
         if (i > 0 && info[i].cluster == info[i - 1].cluster) continue;
         if (FT_Load_Glyph(face, info[i].codepoint, FT_LOAD_NO_BITMAP)) continue;
+        /* KiCad OUTLINE_FONT 合成粗体只改轮廓，HarfBuzz advance 保持原值。 */
+        if (synthetic_bold) FT_Outline_Embolden(&face->glyph->outline, 1 << 6);
         nc = -1;
         for (int c = 0; c < MAXC; c++) np[c] = 0;
         FT_Outline_Decompose(&face->glyph->outline, funcs, NULL);
@@ -159,6 +161,11 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
 }
 
 int main(int argc, char **argv) {
+    int synthetic_bold = argc > 2 && strcmp(argv[1], "--embolden") == 0;
+    if (synthetic_bold) {
+        --argc;
+        ++argv;
+    }
     if (argc != 2 && argc != 3) return 1;
     FT_Library ft;
     FT_Face face;
@@ -172,7 +179,7 @@ int main(int argc, char **argv) {
     FT_Outline_Funcs funcs = { move, line, quad, cubic, 0, 0 };
 
     if (argc == 3) {
-        int rc = shape_text(face, argv[2], gscale, scale1mm, &funcs);
+        int rc = shape_text(face, argv[2], gscale, scale1mm, &funcs, synthetic_bold);
         FT_Done_Face(face);
         FT_Done_FreeType(ft);
         return rc;
@@ -183,6 +190,8 @@ int main(int argc, char **argv) {
     for (unsigned c = 32; c <= 8212; c++) {
         if (c > 127 && c < 8192) continue;
         if (FT_Load_Char(face, c, flags)) continue;
+        /* 单字形表与 shaped 路径共享相同的合成粗体强度。 */
+        if (synthetic_bold) FT_Outline_Embolden(&face->glyph->outline, 1 << 6);
         nc = -1;
         for (int i = 0; i < MAXC; i++) np[i] = 0;
         FT_Outline_Decompose(&face->glyph->outline, &funcs, NULL);

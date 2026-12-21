@@ -125,7 +125,49 @@ node examples/example.js examples/out holes curves
 
 默认 KiCad 描边字体使用 Newstroke。随包基础表保留已有字形，缺失的表内字符从 KiCad 的完整描边表读取。显式指定的轮廓字体继续使用独立的字形路径。
 
+常规 KiCad 轮廓字体文本中的 `~{…}` 按 KiCad 字形进宽定位上划线。上划线使用文本的线宽，并随文字一起对齐、旋转和镜像。
+
 完整描边表取自 KiCad 10.0.0 的 `common/newstroke_font.cpp`（提交 `9ebcf62081014ae6480237526d6a8d13b393951e`）。用 `python3 scripts/import-kicad-newstroke.py /path/to/common/newstroke_font.cpp` 可重新生成数据和许可声明。
+
+## KiCad 铜层对比
+
+正式验收直接导入样板包中的原始 `.kicad_pcb`。Lite 和 PCB_V5 分别生成 HQPCBX，各自重新打开、导出，逐层与样板同目录的 `Gerber/` 比对。两路数值相同仍需分别检查是否达标。原板流程无需调用 KiCad CLI。
+
+铜区成面、同层分岛及热焊盘连接在导入侧处理。已有填充按实际轮廓保存，单个铜区同层的各岛共用 ACTUAL，导出只读取正式几何表。禁止按外观猜测热桥、补岛或从参考 Gerber 反推输入。
+
+旧版描边缓存先按 KiCad 的 `SHAPE_LINE_CHAIN::Simplify` 简化闭合直线链，再拆开往返桥还原孔。延长候选边时，所有中间点都必须落在边的包围盒内，且到线段的平方距离按整数纳米平方取整为零。含弧轮廓保留原有弧段。随后按非零绕数合并，以整数纳米半线宽外扩。外扩后重新成面，从孔的最左点向左求交并接入往返桥，孔内独立铜岛单列。
+
+导入时先展开 zone 的层集合。`filled_polygon` 指定了 `layer` 时只归入该层，省略时按 KiCad `GetFirstLayer()` 取集合中的首层。铜层从顶到底排序，工艺层按 KiCad 的锡膏、丝印和阻焊等层序排列。这个归属在旧版描边外扩前确定。可编辑边界来自源 `polygon`，即使有多个填充岛也只按源边界建 BASE。
+
+Lite 的制造导入入口为 `convertKicadForGerber`。核验时应重新打开两路 HQPCBX，检查每层 ACTUAL 的区域、轮廓和段，再对照清单中的 Gerber 层数。双面锡膏和板框也纳入全层统计。
+
+在 `PCB_V5/temp-samples/PCB_Gerber_1000` 目录执行 `node _dual_work/run_kicad1000_dual.mjs --only 0605 --paste --edge --skip-html`，可完整复测指定原板。已有全量基线时，脚本会把 2540 DPI 下完成转换、导出及全层比较的各通路结果写入 `_dual_work/timed-final`，重算主表和铜层显著差前五项。单路复测保留另一通路。使用 `--no-summary-report` 时仅生成分板结果和指定的 JSON，主表不会自动更新。
+
+### 单独诊断重铺差异
+
+如需解释制造时重铺造成的差异，可在临时目录用相同版本的 PCB、工程设置和自定义规则复现。脚本从同名文件读取 `.kicad_pro` 和 `.kicad_dru`，也可用参数指定来源。该诊断需要支持 `pcb drc --refill-zones --save-board` 的 KiCad CLI。
+
+```bash
+python3 scripts/prepare-kicad-gerber-source.py Board.kicad_pcb /tmp/board-prepared \
+  --project original/Board.kicad_pro --kicad-cli /path/to/kicad-cli
+```
+
+临时副本会改变 `filled_polygon`，结果单列为诊断记录。保留原始 PCB 和同目录 Gerber，主报告仅统计原始输入。诊断时记录原板版本、工程文件版本和 KiCad CLI 版本。
+
+### KiCad 原板逐层核对
+
+使用已构建的 Lite 和安装了 `gerber_viewer` 依赖的 Python 环境。以下命令从原板生成新的制造用 HQPCBX 和 Gerber ZIP，比较时只读原板旁的 `Gerber/`。
+
+```bash
+../PCB_V5/lite/dist/hqpcb-lite-cli kicad-gerber --in Board.kicad_pcb \
+  --hqpcbx /tmp/Board.hqpcbx --no-skip-hqpcbx --out /tmp/Board.zip
+PYTHONPATH=../gerber_compare ../gerber_compare/.venv/bin/python \
+  scripts/compare-kicad-gerber.py Board.kicad_pcb /tmp/Board.zip
+```
+
+第二个参数也可传入已导出的 Gerber 目录。脚本按唯一的 `.gbrjob` 中的 `FileFunction` 配对，逐一核对目录中的全部 `.gbr`。漏列、重复映射或缺少非空层都会报错。空参考层允许省略对应输出。比较保留文件原始坐标，平移和镜像造成的差异都计入结果。按 2540 DPI 和四像素连通域门槛计算显著差面积，丝印须小于 1 mm²，其余层须小于 0.05 mm²。
+
+制造导入把源板边界和分层填充写入 BASE、ACTUAL 及轮廓段表，同一铜区同一层的多个岛共享 ACTUAL。导出不会按宿主热连接规则重铺。复验重铺副本时，仅替换第一条命令的输入及输出路径，比较命令仍指定原板和新 ZIP。
 
 ## 性能基准
 
