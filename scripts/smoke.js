@@ -6,6 +6,16 @@ const gerbv = require("../index.js");
 
 {
   const assert = require("node:assert/strict");
+  // Source Newstroke draws 阿 with 12 segments and 宅 with 9.
+  const img = gerbv.createImage();
+  img.addText(0, 0, "阿宅", { height: 1.5, strokeWidth: 0.18 });
+  const gerber = img.exportRs274x().toString("utf8");
+  assert.equal(gerber.match(/D01\*/g)?.length, 21);
+  assert.doesNotMatch(gerber, /G36\*/);
+}
+
+{
+  const assert = require("node:assert/strict");
   const fs = require("node:fs");
   const os = require("node:os");
   const path = require("node:path");
@@ -40,6 +50,20 @@ const gerbv = require("../index.js");
       layout: "altium",
     });
     assert.deepEqual(polarities, [false, true, false]);
+
+    // A long knockout label must preserve artwork beneath its letter holes.
+    const knockout = gerbv.createImage({ unit: "mm", precision: 6 });
+    knockout.addLine(0, 0.5, 35, 0.5, 0.1);
+    knockout.addText(0, 0, "A".repeat(33), {
+      fontFile,
+      layout: "kicad",
+      height: 1,
+      inverted: true,
+      ttfOutlineEngine: "opentype",
+    });
+    const plotted = knockout.exportRs274x().toString("utf8");
+    assert.match(plotted, /G36\*/);
+    assert.doesNotMatch(plotted, /%LPC\*%/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

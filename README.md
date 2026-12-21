@@ -115,13 +115,17 @@ node examples/example.js examples/out holes curves
 | `img.setLayerColor` / `setColor` | 层默认色 |
 | `img.setObjectColor(c\|null)` | 对象色 |
 | `img.setNetColor(c\|null)` | 网络色（最高优先） |
-| `img.addText(x,y,text,opts?)` | 矢量文字；ASCII 默认 Hershey；`fontFile:"system"`/路径或非 ASCII 自动系统字体 |
+| `img.addText(x,y,text,opts?)` | 矢量文字。默认 Newstroke，`fontFile:"system"` 或字体路径可启用轮廓字体。 |
 | `img.createPolyline(x,y,w)` | 多段线起点 + 线宽 |
 | `img.createPolygon(x,y)` | region 起点 |
 | `poly.createHole` / `addCircleHole` / `endArea` | 孔与闭合 |
 | `img.exportRs274x()` / `exportDrill()` | 导出 Buffer |
 | `img.exportPng({ dpi?, region?, width?, … })` | 单层 PNG（纯 JS 栅格） |
 | `doc.exportPng` / `exportPngLayers` | 多层 PNG |
+
+默认 KiCad 描边字体使用 Newstroke。随包基础表保留已有字形，缺失的表内字符从 KiCad 的完整描边表读取。显式指定的轮廓字体继续使用独立的字形路径。
+
+完整描边表取自 KiCad 10.0.0 的 `common/newstroke_font.cpp`（提交 `9ebcf62081014ae6480237526d6a8d13b393951e`）。用 `python3 scripts/import-kicad-newstroke.py /path/to/common/newstroke_font.cpp` 可重新生成数据和许可声明。
 
 ## 性能基准
 
