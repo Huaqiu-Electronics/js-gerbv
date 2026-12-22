@@ -1,5 +1,6 @@
 """Native integration for the independent Lite and V5 KiCad imports."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -186,6 +187,17 @@ class ManufacturingImport(unittest.TestCase):
                 subprocess.run([os.environ["KICAD_PYTHON"], Path(__file__).with_name("import-kicad-zones.py"),
                                 board, output], check=True, stdout=subprocess.DEVNULL)
                 self.assertEqual(board.read_bytes(), data)
+                # 两路结果相同仍可能一起漏岛。按本次源规则独立核验所有实际边和分组。
+                check = ["node", Path(__file__).with_name("check-kicad-copper.js"),
+                         output / "lite.hqpcbx", output / "v5.hqpcbx", board, "--project", project]
+                audit = json.loads(subprocess.check_output(check))
+                self.assertEqual(audit["lite"]["sourceGroupsSha256"], audit["v5"]["sourceGroupsSha256"])
+                if mode == b"no":
+                    # 两份已保存的全连接工程彼此一致，但都不符合当前的禁连规则。
+                    check[2:4] = [Path(tmp) / "yes" / f"{route}.hqpcbx" for route in ("lite", "v5")]
+                    stale = subprocess.run(check, capture_output=True)
+                    self.assertNotEqual(stale.returncode, 0)
+                    self.assertIn("源区与正式 ACTUAL", stale.stderr.decode())
                 layers = []
                 for name, count in (("CopperTop.GTL", 2), ("CopperBottom.GBL", 1)):
                     gerber = (output / "lite" / name).read_bytes()

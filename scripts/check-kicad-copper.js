@@ -251,10 +251,28 @@ function inspectCopper(project, expectedGroups) {
     teardropSha256: digest(drops.map(digest).sort()) };
 }
 
+// 直导只读原板缓存。工程复验在独立临时目录重新生成源岛，不能回读任一路输出充当依据。
+function sourceForAudit(src, file, options) {
+  const { withZoneSource } = require(path.join(src, "refillZones"));
+  const { loadKicadBoardFile } = require(path.join(src, "scan"));
+  const { flipKicadBoardYToHq } = require(path.join(src, "flip"));
+  return withZoneSource(path.resolve(file), options, input => {
+    const board = loadKicadBoardFile(input);
+    flipKicadBoardYToHq(board);
+    return sourceGroups(board, require(path.join(src, "layers")));
+  });
+}
+
 if (require.main === module) {
-  const files = process.argv.slice(2);
-  if (files.length !== 2 && files.length !== 3) {
-    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb]");
+  const { positionals: files, values } = require("node:util").parseArgs({
+    allowPositionals: true,
+    options: { project: { type: "string" }, rules: { type: "string" } },
+  });
+  const refill = values.project !== undefined;
+  if ((files.length !== 2 && files.length !== 3) ||
+      (refill && (!values.project || files.length !== 3)) ||
+      (values.rules !== undefined && (!refill || !values.rules))) {
+    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb [--project 同提交工程 [--rules 规则]]]");
     process.exitCode = 2;
   } else {
     const lite = process.env.KICAD100_LITE_ROOT || path.resolve(__dirname, "../../PCB_V5/lite");
@@ -262,9 +280,7 @@ if (require.main === module) {
     let expected;
     if (files.length === 3) {
       const src = path.resolve(lite, "dist/src/kicad");
-      const board = require(path.join(src, "scan")).loadKicadBoardFile(path.resolve(files.pop()));
-      require(path.join(src, "flip")).flipKicadBoardYToHq(board);
-      expected = sourceGroups(board, require(path.join(src, "layers")));
+      expected = sourceForAudit(src, files.pop(), refill ? values : undefined);
     }
     const [a, b] = files.map(file => {
       const project = loadProject(path.resolve(file));

@@ -135,4 +135,33 @@ test("AD device text uses the hinted left edge and the font's design advances", 
   fs.writeFileSync(instructed, original);
   assert.deepEqual(starts("HHH", { fontFile: instructed, bold: true }), [0, 499, 998]);
   assert.deepEqual(starts("HHH", { fontFile: instructed }), [0, 500, 1000]);
+
+  // 1,000,000 AU at 1003 pixels has pitch 997 AU. The H's horizontal
+  // edges are 20 and 321, and its vertical edges are 0 and 802.
+  const au = n => n * 0.0254 / 10000;
+  const pad = au(50000);
+  const frame = {
+    inverted: true, invertedRect: true, boxOrigin: { x: -pad, y: -pad },
+    boxWidth: 2 * pad + au(301 * 997), boxHeight: 2 * pad + au(802 * 997),
+    strokeWidth: 0.01,
+  };
+  const count = probe.mock.callCount();
+  // A one-AU error on any constraint preserves the configured 1000-pixel grid.
+  starts("H", { ...frame, boxWidth: frame.boxWidth + au(1) });
+  starts("H", { ...frame, boxHeight: frame.boxHeight - au(1) });
+  starts("H", { ...frame, boxOrigin: { x: -pad, y: -pad - au(1) } });
+  starts("H", { ...frame, boxOrigin: undefined });
+  // 814 × 982 AU and 1628 × 491 AU have the same height. Both widths
+  // are possible with edge quantization, only the second with rounding.
+  starts("H", { ...frame, boxHeight: 2 * pad + au(799348), boxWidth: 2 * pad + au(299510) });
+  assert.equal(probe.mock.callCount(), count);
+  const plain = starts("H", frame);
+  assert.equal(probe.mock.callCount(), count + 1);
+  assert.equal(probe.mock.calls.at(-1).arguments[1][1], "1003");
+  assert.deepEqual(starts("H", { ...frame, angle: 360 }), plain);
+  const turnedFont = path.join(dir, "turned.otf");
+  fs.copyFileSync(fontFile, turnedFont);
+  starts("H", { ...frame, fontFile: turnedFont, angle: 90, mirrorX: true, boxOrigin: { x: pad, y: pad } });
+  assert.equal(probe.mock.callCount(), count + 2);
+  assert.equal(probe.mock.calls.at(-1).arguments[1][1], "1003");
 });

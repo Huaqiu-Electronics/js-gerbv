@@ -8,6 +8,77 @@ const path = require("node:path");
 const test = require("node:test");
 const { inspectCopper, inspectViaLayers } = require("./check-kicad-copper.js");
 
+test("板级和封装零宽圆与矩形按缺省填充成面，显式空心圆仍有描边", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
+  const { convertKicadForGerber } = require(path.join(dist, "src/kicad/convert"));
+  const { loadProject } = require(path.join(dist, "orm"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-zero-paint-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const kicadPath = path.join(dir, "shapes.kicad_pcb");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user))
+    (setup) (net 0 "")
+    (gr_circle (center 1 2) (end 2 2) (layer "F.Mask") (stroke (width 0) (type solid)))
+    (gr_rect (start 3 4) (end 5 7) (layer "F.Mask") (width 0))
+    (gr_circle (center 7 2) (end 8 2) (layer "F.Mask") (width 0) (fill no))
+    (footprint "Test" (layer "F.Cu") (at 10 20)
+      (fp_circle (center 1 2) (end 2.143 2) (layer "B.Mask") (width 0))
+      (fp_rect (start 3 4) (end 6 6) (layer "B.Mask") (stroke (width 0) (type solid)))
+      (fp_circle (center 7 2) (end 8 2) (layer "B.Mask") (width 0.12))))`);
+  for (const route of ["lite", "v5"]) {
+    const hqpcbxPath = path.join(dir, route + ".hqpcbx");
+    if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(process.env.HQPCB_CLI, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+    const project = loadProject(hqpcbxPath);
+    const mask = r => [1000, 1001].includes(+r.layer_id);
+    const areas = project.rows("area_figure").filter(mask);
+    assert.equal(areas.length, 4, route);
+    assert.ok(areas.every(a => +a.is_filled && !a.raw_geom_json && !a.fill_options_json));
+    assert.deepEqual(areas.filter(a => +a.geometry_type === 2)
+      .map(a => [+a.layer_id, +a.origin_x_mm, +a.origin_y_mm, +a.diameter_mm]).sort(),
+      [[1000, 1000000, -2000000, 2000000], [1001, 11000000, -22000000, 2286000]], route);
+    assert.deepEqual(project.rows("graphic_path").filter(mask).map(r => +r.line_width_mm).sort(),
+      [100000, 120000], route);
+  }
+});
+
+test("铜与阻焊共用多边形时只外扩同侧开窗，零值覆盖板级外扩", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
+  const { convertKicadForGerber } = require(path.join(dist, "src/kicad/convert"));
+  const { loadProject } = require(path.join(dist, "orm"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-mask-plot-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const kicadPath = path.join(dir, "plot.kicad_pcb");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user))
+    (setup (pad_to_mask_clearance 0.03)) (net 0 "")
+    (gr_poly (pts (xy 1 1) (xy 2 1) (xy 2 2)) (stroke (width 0.2) (type solid))
+      (fill yes) (layers "F.Mask" "F.Cu") (solder_mask_margin 0.05))
+    (gr_rect (start 4 4) (end 6 6) (width 0.1) (fill yes) (layers "B.Cu" "B.Mask"))
+    (gr_rect (start 7 7) (end 9 9) (width 0.11) (fill yes) (layers "B.Cu" "B.Mask")
+      (solder_mask_margin 0))
+    (gr_rect (start 11 11) (end 13 13) (width 0.12) (fill yes) (layer "F.Mask"))
+    (footprint "Test" (layer "F.Cu") (at 20 20)
+      (fp_poly (pts (xy 1 1) (xy 2 1) (xy 2 2)) (stroke (width 0) (type solid))
+        (fill yes) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.1))))`);
+  for (const route of ["lite", "v5"]) {
+    const hqpcbxPath = path.join(dir, route + ".hqpcbx");
+    if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(process.env.HQPCB_CLI, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+    const project = loadProject(hqpcbxPath);
+    const strokes = project.rows("graphic_path");
+    const widths = match => strokes.filter(r => match(+r.layer_id)).map(r => +r.line_width_mm).sort();
+    assert.deepEqual(widths(id => id === 1000), [120000, 200000, 300000], route);
+    assert.deepEqual(widths(id => id === 1001), [110000, 160000], route);
+    assert.deepEqual(widths(id => id !== 1000 && id !== 1001), [100000, 110000, 200000], route);
+    assert.ok(strokes.every(r => !r.raw_geom_json && !r.fill_options_json));
+  }
+});
+
 test("单孔盖油按面继承，扁平 front/back 与嵌套 no 独立控制阻焊开窗", {
   skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
 }, t => {
@@ -78,6 +149,40 @@ test("自定义实心多边形的描边和整盘外扩分两步计入阻焊，�
         scope === "Solder_Top" ? [2010000, 2120000] : [2000000, 2100000], route + " " + scope);
     }
   }
+});
+
+test("自定义锡膏盘内缩后两路正式表保留相同的整数端点和重数", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
+  const { convertKicadForGerber } = require(path.join(dist, "src/kicad/convert"));
+  const { loadProject } = require(path.join(dist, "orm"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-paste-shrink-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const kicadPath = path.join(dir, "paste.kicad_pcb");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (3 "F.Paste" user))
+    (setup) (net 0 "")
+    (footprint "X" (layer "F.Cu") (at 10 10)
+      (pad "1" smd custom (at 0 0) (size 0.71 0.28) (layers "F.Cu" "F.Paste")
+        (solder_paste_margin -0.05) (options (clearance outline) (anchor rect))
+        (primitives (gr_circle (center 0.355 0) (end 0.495 0) (width 0) (fill yes))))))`);
+  const rings = [];
+  for (const route of ["lite", "v5"]) {
+    const hqpcbxPath = path.join(dir, route + ".hqpcbx");
+    if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(process.env.HQPCB_CLI, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+    const project = loadProject(hqpcbxPath);
+    const pad = project.rows("pad_geometry").find(g => g.layer_scope === "Paste_Top");
+    const contours = project.rows("pad_geometry_contour").filter(c => c.pad_geometry_id === pad.id);
+    assert.equal(contours.length, 1, route);
+    const points = project.rows("pad_geometry_contour_segment")
+      .filter(s => s.contour_id === contours[0].id).map(s => [+s.x1, +s.y1]);
+    const ys = points.map(p => p[1]);
+    assert.equal(Math.max(...ys) - Math.min(...ys), 180000, route);
+    rings.push(points.sort());
+  }
+  assert.deepEqual(rings[0], rings[1]);
 });
 
 test("工程文本变量按同名工程隔离，板上属性及空值优先，两路保存展开后的标签", {

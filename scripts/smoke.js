@@ -56,6 +56,8 @@ const gerbv = require("../index.js");
     return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   }
   const near = (v, want) => assert.ok(Math.abs(v - want) < 1e-9, v + " vs " + want);
+  // frame 收到的笔画端点已落在公制 X45 格点上。只量化预期值，保留原断言精度。
+  const x45 = mm => Math.round(mm * 1e5) / 1e5;
   const [left, , bottom] = frame("A_y");
   near(left, 0.1);
   near(bottom, 0.1);
@@ -79,15 +81,15 @@ const gerbv = require("../index.js");
   near(rx, 0.1);
   near(ry, 0.1);
   assert.deepEqual(frame("A\r\n"), frame("A"));
-  near(frame("A\n\n")[2], 0.1 + 1.2 * (6 / 6.00194 + 0.2));
+  near(frame("A\n\n")[2], x45(0.1 + 1.2 * (6 / 6.00194 + 0.2)));
   // Lowercase ink occupies less than a full cell but must not pull the previous line down.
   near(frame("A\n aaa")[3], frame("A\n AAA")[3]);
   assert.deepEqual(frame("A  B C", { boxWidth: 4 }), frame("A  B\nC"));
   assert.ok(frame("A  B")[1] > frame("A B")[1]);
   const cap = 6 / 6.00194;
-  near(frame(" A")[0] - left, cap);
+  near(frame(" A")[0], x45(0.1 + cap));
   // 段内折行贴合小写字形上缘，显式换行仍按完整行单元排列。
-  near(frame("A\no")[3] - frame("A o", { boxWidth: 1.5 })[3], 2 / 6.00194);
+  near(frame("A\no")[3] - frame("A o", { boxWidth: 1.5 })[3], x45(2 / 6.00194));
   const abWidth = frame("A B")[1] + 0.1;
   assert.deepEqual(frame("A B", { boxWidth: abWidth }), frame("A B"));
   assert.deepEqual(frame("A B", { boxWidth: abWidth - 1 / 6.00194 }), frame("A\nB"));

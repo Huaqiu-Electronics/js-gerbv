@@ -78,6 +78,21 @@ test("NC symbols share apertures only for the same glyph and dimensions", () => 
   assert.match(text, /1,1,0\.1524000,0\.3810000,0\.0000000\*/);
 });
 
+test("Cadence obround quantizes the unrotated length independently of its cap centers", () => {
+  const v = 0.05 / Math.sqrt(2);
+  const draw = (inchApertureQuantize, offset = 0) => {
+    const img = createImage({ inchApertureQuantize });
+    img.addFlashHorizOval(0, 0, 0.51, v + offset, -v, -v + offset, v, false);
+    return img.exportRs274x().toString();
+  };
+  const text = draw(true);
+  assert.match(text, /21,1,0\.0999998,0\.5100066,0\.00000,0\.00000,135\.0000000\*/);
+  assert.match(text, /1,1,0\.5100066,0\.0353568,-0\.0353568\*/);
+  assert.match(text, /1,1,0\.5100066,-0\.0353568,0\.0353568\*/);
+  assert.match(draw(false), /%ADD\d+HorizOval,/);
+  assert.match(draw(true, 0.1), /%ADD\d+HorizOval,/);
+});
+
 test("ordinary metric coordinates retain all six digits", () => {
   const image = createImage();
   image.addLine(1.234567, -2.345678, 3.456789, -4.567891, 0.18);

@@ -139,6 +139,16 @@ const right = left.map(({ x, y }) => ({ x: -x, y }));
 img.addFlashMultiPoly(10, 20, [left, right], 90);
 ```
 
+## Altium 字形与反白框
+
+启用 Altium 设备网格时，TrueType 曲线按设备坐标细分。在每个参数区间用二阶导数的端点值约束弦插值误差，各轴上限为半个设备像素，再按 28.4 定点和整像素顺序量化。固定步数无法对不同字号提供相同的误差上限。
+
+对带独立框角和基线原点的单行反白文字，先反转正交旋转和镜像，再用局部左边距、框宽高、基线及字体度量核对整数设备网格。仅接受四边等距且唯一可解的网格。尺寸冲突、边缘量化有歧义或字形为合成样式时沿用原设备配置。求解只用工程和字体数据，不读取参照 Gerber。
+
+```sh
+node --test scripts/altium-device-outline.test.js scripts/altium-metrics.test.js
+```
+
 ## Altium 板框原生指令复核
 
 正式导出保留闭合板框。下列命令只用于诊断样例 Gerber 中的初始省轴和弧后顶点问题，默认关闭。复现文件带有 `COMPARISON ONLY` 标记，可能含初始坐标未定义或两端半径不同的圆弧，**不可用于生产**。
@@ -205,6 +215,10 @@ Lite 的制造导入入口为 `convertKicadForGerber`。核验时应重新打开
 在 `PCB_V5/temp-samples/PCB_Gerber_1000` 目录执行 `node _dual_work/run_kicad1000_dual.mjs --only 0605 --paste --edge --skip-html`，可完整复测指定原板。已有全量基线时，脚本会把 2540 DPI 下完成转换、导出及全层比较的各通路结果写入 `_dual_work/timed-final`，重算主表和铜层显著差前五项。单路复测保留另一通路。使用 `--no-summary-report` 时仅生成分板结果和指定的 JSON，主表不会自动更新。
 
 ### 用工程规则计算铜区、丝印、阻焊和锡膏区并分别导入
+
+板级和封装内的圆、矩形在导入时区分省略 `fill` 和显式 `(fill no)`。省略时按 KiCad 的初始零线宽和实际笔宽判定，零宽为实心，正宽为描边。显式空心且笔宽为零时使用 KiCad 默认的 0.10 mm 描边。两路将结果写入正式图形表，导出时无需读取源图元。
+
+多边形、矩形同时声明外层铜和同侧阻焊时，阻焊描边宽度等于源笔宽加两倍外扩量，最低为零。显式 `solder_mask_margin` 优先，缺省时继承板级设置。单独的阻焊图形和铜层保留各自的笔宽。自定义焊盘的负余量对合并后的轮廓按整数纳米内缩。锡膏取 X 向余量，工程圆弧公差仅用于离散圆角。
 
 两路在导入时逐面解析过孔盖油。过孔上的扁平 `(tenting front)` 只指定正面，背面沿用板级设置。嵌套写法中 `yes` 盖油、`no` 开窗、`none` 继承。导出直接读取正式过孔表的正背面状态。
 
@@ -301,8 +315,12 @@ PYTHONPATH=../gerber_compare ../gerber_compare/.venv/bin/python \
 ```bash
 node scripts/check-kicad-copper.js Board.lite.hqpcbx Board.v5.hqpcbx
 node scripts/check-kicad-copper.js Board.lite.hqpcbx Board.v5.hqpcbx Board.kicad_pcb
+KICAD_PYTHON=/path/to/kicad/python3 node scripts/check-kicad-copper.js \
+  Board.lite.hqpcbx Board.v5.hqpcbx Board.kicad_pcb --project Board.kicad_pro
 node --test scripts/check-kicad-copper.test.js
 ```
+
+核对工程重铺结果时加 `--project`，可指定同提交的 `.kicad_pro` 或 `.pro`。规则文件默认随工程读取，也可用 `--rules` 指定。核验器在单独的临时目录用 KiCad 重新计算源填充，再按区和物理层检查两路正式表。即使两路同时沿用了错误的热连接或同时漏岛，也会报错。该检查不修改原板、工程或导出结果。
 
 原板直导可以在最后传入原始 `.kicad_pcb`。此时脚本用 Lite 的扫描器读板并翻转 Y 坐标，按源区与铜层建立预期的分岛清单。它对照两份回读工程的 ACTUAL，逐项核对网络名、泪滴标记、岛的重数和有向边，包括孔的往返切口与热桥。相同层、相同网络下的两个区仍分别比较。旧式描边填充按扫描后的成面结果检查。通过后两路都返回 `sourceGroupsSha256`。这一步验证从扫描到持久化的过程，不能独立验证 Lite 扫描器本身，也不适用于拿原板检查重铺后的工程。
 
