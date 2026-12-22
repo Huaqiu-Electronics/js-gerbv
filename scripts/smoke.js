@@ -6,6 +6,43 @@ const gerbv = require("../index.js");
 
 {
   const assert = require("node:assert/strict");
+  const { PNG } = require("pngjs");
+  const image = gerbv.createImage({unit:"mm", inchApertureQuantize:true});
+  const box = (x, y, r) => [
+    {x:x-r,y:y-r}, {x:x+r,y:y-r}, {x:x+r,y:y+r}, {x:x-r,y:y+r},
+  ];
+  // 两个互不相连的岛和一个嵌套实心环。不能跨岛连边，也不能把第三环当孔。
+  const rings = [box(-2,0,1),box(2,0,1),box(-2,0,0.5)];
+  rings[1].push(rings[1][0]);
+  assert.throws(() => image.addFlashMultiPoly(5,5,[rings[0],[]]), RangeError);
+  assert.throws(() => image.addFlashMultiPoly(5,5,[rings[0],[{x:NaN,y:2}]]), TypeError);
+  image.addFlashMultiPoly(5,5,rings,90);
+  image.addFlashMultiPoly(15,5,rings,90);
+  image.addFlashMultiPoly(15,5,rings,90,true);
+  image.addFlashMultiPoly(25,5,rings,0);
+  rings[0][0].x = 100; // 调用者修改原数组不影响已登记的光圈。
+  const plotted = image.exportRs274x().toString("utf8");
+  assert.equal((plotted.match(/%AMMultiPoly/g)||[]).length,2);
+  assert.equal((plotted.match(/D03\*/g)||[]).length,4);
+  assert.equal((plotted.match(/^4,1,4,.*?,90\.0000000\*$/gm)||[]).length,3);
+  assert.match(plotted,/%LPC\*%[\s\S]*%LPD\*%/);
+  for (const row of plotted.split("\n").filter(s=>s.startsWith("4,1,"))) {
+    const parts = row.split(",");
+    assert.deepEqual(parts.slice(3,5), parts.slice(-3,-1));
+  }
+  const png = PNG.sync.read(image.exportPng({
+    dpi:254, region:{x:0,y:0,width:30,height:10}, padding:0,
+    background:"#000000", foreground:"#ffffff",
+  }));
+  const lit = (x,y) => {
+    const i = (Math.round((10-y)*png.height/10)*png.width + Math.round(x*png.width/30))*4;
+    return png.data[i] > 0;
+  };
+  assert.deepEqual([lit(5,3),lit(5,5),lit(5,7),lit(15,3),lit(23,5)], [true,false,true,false,true]);
+}
+
+{
+  const assert = require("node:assert/strict");
   const { addText } = require("../lib/add-text.js");
   // 对照笔画中心线。框锚点由 AD 导入器定位，局部排版只处理笔宽和字形边界。
   function frame(text, opts = {}) {
@@ -25,6 +62,17 @@ const gerbv = require("../index.js");
   const [x0, x1, y0, y1] = frame("A_y", { align: "center", valign: "center" });
   near(x0 + x1, 0);
   near(y0 + y1, 0);
+  // The advance of "1" includes trailing space. Its actual strokes must be
+  // centered at the imported bottom anchor, including after a mirrored rotation.
+  for (const strokeFont of ["sansserif", "serif"]) {
+    for (const valign of ["bottom", "baseline"]) {
+      const opts = { strokeFont, align: "center", valign };
+      const [lo, hi] = frame("1", opts);
+      near(lo + hi, 0);
+      const [, , yMin, yMax] = frame("1", { ...opts, angle: 90, mirrorX: true });
+      near(yMin + yMax, 0);
+    }
+  }
   const [rx, , ry] = frame("A_y", {
     align: "right", valign: "top", mirrorX: true, angle: 90,
   });
@@ -71,6 +119,13 @@ const gerbv = require("../index.js");
     outline.lineTo(lo, hi);
     outline.close();
   }
+  // The short glyph leaves space below the font ascender.
+  const short = new opentype.Path();
+  short.moveTo(0, 0);
+  short.lineTo(600, 0);
+  short.lineTo(600, 500);
+  short.lineTo(0, 500);
+  short.close();
   const font = new opentype.Font({
     familyName: "Nested contour test",
     styleName: "Regular",
@@ -80,6 +135,7 @@ const gerbv = require("../index.js");
     glyphs: [
       new opentype.Glyph({ name: ".notdef", advanceWidth: 1000 }),
       new opentype.Glyph({ name: "A", unicode: 65, advanceWidth: 1000, path: outline }),
+      new opentype.Glyph({ name: "B", unicode: 66, advanceWidth: 1000, path: short }),
     ],
   });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "js-gerbv-smoke-"));
@@ -92,6 +148,18 @@ const gerbv = require("../index.js");
       layout: "altium",
     });
     assert.deepEqual(polarities, [false, true, false]);
+
+    // Top alignment references the first line's actual ink before rotation.
+    for (const angle of [0, 90]) {
+      const vertices = [];
+      addText({ __drawContour: cmds => vertices.push(...cmds) }, 3, 5, "B\nA", {
+        fontFile, layout: "altium", ttfOutlineEngine: "opentype",
+        boxWidth: 8, boxHeight: 8, valign: "top", height: 1, angle,
+      });
+      const top = angle === 0 ? Math.max(...vertices.map(v => v.y)) :
+        Math.min(...vertices.map(v => v.x));
+      assert.ok(Math.abs(top - (angle === 0 ? 5 : 3)) < 1e-9);
+    }
 
     function plotKiCadOutline(text) {
       const contours = [];

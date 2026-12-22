@@ -3,12 +3,28 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { createImage } = require("../index.js");
+const { addText } = require("../lib/add-text.js");
+
+test("Allegro stick vertices use the declared board grid after placement", () => {
+  const strokes = (opts) => {
+    const lines = [];
+    addText({ addLine: (...s) => lines.push(s) }, 0, 0, "M", {
+      layout: "allegro", strokeFont: "allegro", height: 0.5, charWidth: 0.4,
+      strokeWidth: 0.09, fixedAdvance: 0.49, ...opts,
+    });
+    return lines;
+  };
+  assert.deepEqual(strokes({ strokeGridMm: 0.0001 })[1], [0.0267, 0.5, 0.2, 0.0833, 0.09]);
+  assert.deepEqual(strokes({ strokeGridMm: 0.0001, mirrorX: true })[1],
+    [-0.0267, 0.5, -0.2, 0.0833, 0.09]);
+  assert.deepEqual(strokes({}), strokes({ strokeGridMm: 0 }));
+});
 
 // A coordinate word has an implied decimal point before its last six
-// digits. Decode the fields independently of the exporter under test.
+// digits. Insert it as text so the decimal literal is rounded just once.
 function readWord(word) {
   const digits = word.replace(/^-/, "").padStart(7, "0");
-  const inches = Number(digits.slice(0, -6)) + Number(digits.slice(-6)) / 1e6;
+  const inches = Number(digits.slice(0, -6) + "." + digits.slice(-6));
   return word.startsWith("-") ? -inches : inches;
 }
 

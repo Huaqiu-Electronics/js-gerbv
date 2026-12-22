@@ -1,0 +1,183 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const opentype = require("opentype.js");
+const { addText } = require("../lib/add-text.js");
+
+const probe = process.env.JSGERBV_KICAD_FT_PROBE || path.join(__dirname, "ft-kicad-outline");
+const family = "Outline fixture";
+
+// A tiny TrueType fixture independent of the host's fonts. opentype.js
+// writes CFF, so supply a quadratic glyf outline and legacy pair kerning.
+function quadraticFont(dir) {
+  const font = new opentype.Font({
+    familyName: family, styleName: "Regular", unitsPerEm: 1000, ascender: 900, descender: -100,
+    glyphs: [
+      new opentype.Glyph({ name: ".notdef", advanceWidth: 600 }),
+      new opentype.Glyph({ name: "A", unicode: 65, advanceWidth: 600, path: new opentype.Path() }),
+    ],
+  });
+  function words(...values) {
+    const bytes = Buffer.alloc(values.length * 2);
+    values.forEach((v, i) => bytes.writeUInt16BE(v & 65535, 2 * i));
+    return bytes;
+  }
+  const tables = Object.fromEntries(font.toTables().tables.map(t => [t.tableName, Buffer.from(t.encode())]));
+  delete tables["CFF "];
+  tables.head.writeUInt32BE(0, 8);
+  tables.maxp = words(1, 0, 2, 3, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  // A single arch (0,0) -> (250,800) -> (500,0), closed by a straight line.
+  tables.glyf = Buffer.concat([
+    words(1, 0, 0, 500, 800, 2, 0), Buffer.from([1, 0, 1]),
+    words(0, 250, 250, 0, 800, -800), Buffer.alloc(3),
+  ]);
+  tables.loca = words(0, 0, tables.glyf.length / 2);
+  tables.kern = words(0, 1, 0, 20, 1, 1, 6, 0, 0, 1, 1, -100);
+  const tags = Object.keys(tables).sort();
+  const count = tags.length;
+  const shift = Math.floor(Math.log2(count));
+  const range = 16 << shift;
+  let data = Buffer.concat([words(1, 0, count, range, shift, count * 16 - range), Buffer.alloc(count * 16)]);
+  function checksum(buf) {
+    let sum = 0;
+    for (let i = 0; i < buf.length; i += 4) sum = (sum + buf.readUInt32BE(i)) >>> 0;
+    return sum;
+  }
+  let head;
+  for (const [index, tag] of tags.entries()) {
+    const offset = 12 + index * 16;
+    const table = tables[tag];
+    const padded = Buffer.concat([table, Buffer.alloc((-table.length) & 3)]);
+    if (tag === "head") head = data.length;
+    data.write(tag, offset);
+    data.writeUInt32BE(checksum(padded), offset + 4);
+    data.writeUInt32BE(data.length, offset + 8);
+    data.writeUInt32BE(table.length, offset + 12);
+    data = Buffer.concat([data, padded]);
+  }
+  data.writeUInt32BE((0xb1b0afba - checksum(data)) >>> 0, head + 8);
+  const file = path.join(dir, "arch.ttf");
+  fs.writeFileSync(file, data);
+  return file;
+}
+
+test("KiCad quadratic glyphs advance the integer cursor without adding placement offsets", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-pair-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = quadraticFont(dir);
+  const dump = text => JSON.parse(execFileSync(probe, [file, text], { encoding: "utf8" }));
+  const [plain] = dump("A");
+  const [first, second] = dump("AA");
+  // KiCad 10.0.7 plots this 1 mm AA fixture at X100000000 and X100769853.
+  assert.equal(Math.round(first.advance * 1e6), 769853);
+  assert.equal(second.advance, first.advance);
+  // Truncate each 0.6 em advance separately, including half the pair's
+  // -0.1 em adjustment for each member. The face size is 1433 units.
+  const advanceNm = em => Math.round(Math.trunc(em * 1433) * 1.4e6 / 1433);
+  assert.equal(Math.round(plain.advance * 1e6), advanceNm(0.6));
+  assert.equal(Math.round(second.advance * 1e6), advanceNm(0.55));
+  assert.deepEqual(first.contours, second.contours);
+  const [arch] = first.contours;
+  assert.deepEqual(arch[0], arch.at(-1));
+  assert.ok(arch.some(([x, y]) => x > 0 && y < -0.5));
+  // The same analytic parabola is sampled symmetrically and non-uniformly.
+  const curve = arch.slice(0, -1);
+  assert.notEqual(curve[1][0], curve[2][0] - curve[1][0]);
+  for (const [i, [x, y]] of curve.entries()) {
+    const [rx, ry] = curve[curve.length - 1 - i];
+    assert.ok(Math.abs(y - ry) < 1e-7);
+    assert.ok(Math.abs(x + rx - curve.at(-1)[0]) < 1e-7);
+  }
+});
+
+function makeFont(dir, styleName) {
+  const outline = new opentype.Path();
+  outline.moveTo(100, 0);
+  outline.lineTo(100, 800);
+  outline.lineTo(500, 800);
+  outline.lineTo(500, 0);
+  outline.close();
+  const font = new opentype.Font({
+    familyName: family, styleName, unitsPerEm: 1000, ascender: 900, descender: -100,
+    glyphs: [
+      new opentype.Glyph({ name: ".notdef", advanceWidth: 600 }),
+      new opentype.Glyph({ name: "A", unicode: 65, advanceWidth: 600, path: outline }),
+      new opentype.Glyph({ name: "acutecomb", unicode: 0x301, advanceWidth: 0, path: outline }),
+    ],
+  });
+  const file = path.join(dir, styleName + ".otf");
+  fs.writeFileSync(file, Buffer.from(font.toArrayBuffer()));
+  return file;
+}
+
+test("KiCad keeps each shaped outline in a cluster, including zero-advance marks", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-mark-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = makeFont(dir, "Regular");
+  // There is no precomposed Á in this font. The mark shares A's cluster.
+  const glyphs = JSON.parse(execFileSync(probe, [file, "A\u0301A"], { encoding: "utf8" }));
+  assert.equal(glyphs.length, 3);
+  assert.ok(glyphs.every(glyph => glyph.contours.length > 0));
+});
+
+test("KiCad missing italic changes the outline once and preserves shaped advances", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-outline-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const regular = makeFont(dir, "Regular");
+  const italic = makeFont(dir, "Italic");
+  const dump = (...args) => JSON.parse(execFileSync(probe, args, { encoding: "utf8" }));
+  const plain = dump(regular, "AA");
+  const slanted = dump("--italic", regular, "AA");
+  const combined = dump("--embolden", "--italic", regular, "AA");
+  for (const result of [slanted, combined]) {
+    assert.deepEqual(result.map(g => g.advance), plain.map(g => g.advance));
+    assert.deepEqual(result[0].contours, result[1].contours);
+  }
+  assert.notDeepEqual(combined[0].contours, slanted[0].contours);
+  const single = dump("--italic", regular)[65];
+  assert.deepEqual(single.contours, slanted[0].contours);
+  assert.equal(single.advance, dump(regular)[65].advance);
+  // FreeType transforms 26.6 coordinates before flattening. Y points down in the dump.
+  const theta = Math.PI / 15;
+  const unit = 1.4 / Math.trunc(16 * 64 * 1.4) / 16;
+  for (const [i, [x, y]] of plain[0].contours[0].entries()) {
+    const [sx, sy] = slanted[0].contours[0][i];
+    assert.equal(sy, y);
+    assert.ok(Math.abs(sx - (x * Math.cos(theta) - y * Math.sin(theta))) < 2 * unit);
+  }
+  function plot(fontFile, opts) {
+    const contours = [];
+    addText({ __drawContour: pts => contours.push(pts) }, 0, 0, "AA", {
+      layout: "kicad", fontFamily: family, fontFile, height: 1, ...opts,
+    });
+    assert.equal(contours.length, 2);
+    return contours;
+  }
+  const normal = plot(regular);
+  // Tabs split shaping runs. Empty columns advance without a fallback outline.
+  function tabPlot(text) {
+    const contours = [];
+    addText({ __drawContour: pts => contours.push(pts) }, 0, 0, text, {
+      layout: "kicad", fontFamily: family, fontFile: regular, height: 1, charWidth: 1.5,
+    });
+    return contours;
+  }
+  const columns = tabPlot("A\t\tA\t");
+  assert.equal(columns.length, 2);
+  assert.ok(Math.abs(columns[1][0].x - columns[0][0].x - 7.2) < 1e-6);
+  assert.notDeepEqual(plot(regular, { italic: true }), normal);
+  assert.deepEqual(plot(regular), normal);
+  assert.deepEqual(plot(italic, { italic: true }), plot(italic));
+  assert.deepEqual(plot(regular, { italic: true, fontFamily: "Missing" }), normal);
+});

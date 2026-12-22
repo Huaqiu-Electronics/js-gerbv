@@ -32,26 +32,38 @@ static void addpt(double x, double y) {
     }
 }
 
-static double dist_pt_seg(double px, double py, double ax, double ay, double bx, double by) {
-    double dx = bx - ax, dy = by - ay;
-    double l2 = dx * dx + dy * dy;
-    if (l2 < 1e-18) return hypot(px - ax, py - ay);
-    double t = ((px - ax) * dx + (py - ay) * dy) / l2;
-    if (t < 0) t = 0;
-    if (t > 1) t = 1;
-    return hypot(px - (ax + t * dx), py - (ay + t * dy));
+/* KiCad BEZIER_POLY::getQuadPoly uses Raph Levien's parabola integral
+ * and inverse. Work in FreeType units, with FontErrorSize scaled to match. */
+static double parabola_integral(double x) {
+    const double d = 0.6744897501960817;
+    return x / (1.0 - d + sqrt(sqrt(d * d * d * d + x * x / 4.0)));
+}
+
+static double parabola_inverse(double x) {
+    const double p = 0.39538816;
+    return x * (1.0 - p + sqrt(p * p + x * x / 4.0));
 }
 
 static void flatten_quad(double x0, double y0, double x1, double y1, double x2, double y2, double err) {
-    if (dist_pt_seg(x1, y1, x0, y0, x2, y2) <= err) {
-        addpt(x2, y2);
-        return;
+    const double dx = 2 * x1 - x0 - x2, dy = 2 * y1 - y0 - y2;
+    const double cross = (x2 - x0) * dy - (y2 - y0) * dx;
+    /* Collinear controls have no invertible parabola. A retraced part
+     * encloses no area, so the contour only needs the final endpoint. */
+    if (cross != 0) {
+        const double a = ((x1 - x0) * dx + (y1 - y0) * dy) / cross;
+        const double b = ((x2 - x1) * dx + (y2 - y1) * dy) / cross;
+        const double scale = fabs(cross) / (hypot(dx, dy) * fabs(b - a));
+        const double start = parabola_integral(a), span = parabola_integral(b) - start;
+        const double count = ceil(0.5 * fabs(span) * sqrt(scale / err));
+        const double base = parabola_inverse(start), end = parabola_inverse(parabola_integral(b));
+        for (int k = 1; k < count && k < MAXP && end != base; ++k) {
+            const double t = (parabola_inverse(start + span * k / count) - base) / (end - base);
+            const double s = 1.0 - t;
+            addpt(s * s * x0 + 2 * s * t * x1 + t * t * x2,
+                  s * s * y0 + 2 * s * t * y1 + t * t * y2);
+        }
     }
-    double x01 = (x0 + x1) / 2, y01 = (y0 + y1) / 2;
-    double x12 = (x1 + x2) / 2, y12 = (y1 + y2) / 2;
-    double xm = (x01 + x12) / 2, ym = (y01 + y12) / 2;
-    flatten_quad(x0, y0, x01, y01, xm, ym, err);
-    flatten_quad(xm, ym, x12, y12, x2, y2, err);
+    addpt(x2, y2);
 }
 
 static void flatten_cubic(double x0, double y0, double x1, double y1, double x2, double y2,
@@ -122,14 +134,25 @@ static void dump_contours(double gscale, double scale1mm) {
     }
 }
 
+/* KiCad OUTLINE_FONT::GetTextAsGlyphs: apply the 12-degree transform
+ * before FreeType loads the outline, after shaping the unmodified advances. */
+static void set_italic(FT_Face face) {
+    const float angle = (float)(-M_PI * 12.0f) / 180.0f;
+    FT_Matrix matrix = {
+        (FT_Fixed)(cos(angle) * 0x10000L), (FT_Fixed)(-sin(angle) * 0x10000L),
+        0, 0x10000L
+    };
+    FT_Set_Transform(face, &matrix, NULL);
+}
+
 static int shape_text(FT_Face face, const char *text, double gscale, double scale1mm,
-                      FT_Outline_Funcs *funcs, int synthetic_bold) {
+                      FT_Outline_Funcs *funcs, int synthetic_bold, int synthetic_italic) {
     hb_buffer_t *buf = hb_buffer_create();
     hb_buffer_add_utf8(buf, text, -1, 0, -1);
     hb_buffer_guess_segment_properties(buf);
     hb_font_t *font = hb_ft_font_create_referenced(face);
-    hb_ft_font_set_funcs(font);
     hb_shape(font, buf, NULL, 0);
+    if (synthetic_italic) set_italic(face);
     unsigned n = 0;
     hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &n);
     hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf, &n);
@@ -137,7 +160,8 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
     int first = 1;
     int cursor = 0;
     for (unsigned i = 0; i < n; i++) {
-        if (i > 0 && info[i].cluster == info[i - 1].cluster) continue;
+        /* A cluster maps to source text. KiCad draws every shaped glyph,
+         * including combining marks and repeated missing-glyph outlines. */
         if (FT_Load_Glyph(face, info[i].codepoint, FT_LOAD_NO_BITMAP)) continue;
         /* KiCad OUTLINE_FONT 合成粗体只改轮廓，HarfBuzz advance 保持原值。 */
         if (synthetic_bold) FT_Outline_Embolden(&face->glyph->outline, 1 << 6);
@@ -146,7 +170,8 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
         FT_Outline_Decompose(&face->glyph->outline, funcs, NULL);
         if (!first) printf(",");
         first = 0;
-        /* KiCad cursor 是 VECTOR2I：累加 x_advance*GLYPH_SIZE_SCALER 后向 0 截断。 */
+        /* OUTLINE_FONT::GetTextAsGlyphs adds each x_advance to its integer
+         * cursor. A glyph's placement offset does not move that cursor. */
         int next = (int)(cursor + pos[i].x_advance * gscale);
         double advMm = (next - cursor) * scale1mm / 1e6;
         cursor = next;
@@ -161,8 +186,11 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
 }
 
 int main(int argc, char **argv) {
-    int synthetic_bold = argc > 2 && strcmp(argv[1], "--embolden") == 0;
-    if (synthetic_bold) {
+    int synthetic_bold = 0, synthetic_italic = 0;
+    while (argc > 2) {
+        if (strcmp(argv[1], "--embolden") == 0) synthetic_bold = 1;
+        else if (strcmp(argv[1], "--italic") == 0) synthetic_italic = 1;
+        else break;
         --argc;
         ++argv;
     }
@@ -179,13 +207,14 @@ int main(int argc, char **argv) {
     FT_Outline_Funcs funcs = { move, line, quad, cubic, 0, 0 };
 
     if (argc == 3) {
-        int rc = shape_text(face, argv[2], gscale, scale1mm, &funcs, synthetic_bold);
+        int rc = shape_text(face, argv[2], gscale, scale1mm, &funcs, synthetic_bold, synthetic_italic);
         FT_Done_Face(face);
         FT_Done_FreeType(ft);
         return rc;
     }
 
     printf("{");
+    if (synthetic_italic) set_italic(face);
     int firstGlyph = 1;
     for (unsigned c = 32; c <= 8212; c++) {
         if (c > 127 && c < 8192) continue;
@@ -197,7 +226,7 @@ int main(int argc, char **argv) {
         FT_Outline_Decompose(&face->glyph->outline, &funcs, NULL);
         if (!firstGlyph) printf(",");
         firstGlyph = 0;
-        double advMm = ((int)(face->glyph->advance.x * gscale)) * scale1mm / 1e6;
+        double advMm = ((int)(face->glyph->metrics.horiAdvance * gscale)) * scale1mm / 1e6;
         printf("\"%u\":{\"advance\":%.8f,\"contours\":[", c, advMm);
         dump_contours(gscale, scale1mm);
         printf("]}");

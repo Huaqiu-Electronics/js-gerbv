@@ -1,0 +1,183 @@
+"""Compare complete, paired KiCad measurements with the same original board layers."""
+
+from collections import Counter
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+
+ROUTES = ("lite", "v5")
+CATEGORIES = (("全部", ""), ("铜层", ".Cu"), ("阻焊", " Mask"),
+              ("丝印", " Silk"), ("锡膏", " Paste"), ("板框", "Edge"))
+
+
+def scores(result):
+    """Index by exact label. Silkscreen and all other limits are exclusive."""
+    if result.get("error"):
+        raise ValueError("failed conversion")
+    index = {}
+    for layer in result["layers"]:
+        name, sig = layer["label"], layer["sig"]
+        if not name or name in index or layer.get("error") or not math.isfinite(sig) or sig < 0:
+            raise ValueError(f"invalid or duplicate layer {name}")
+        ok = sig < (1 if name.endswith(" Silk") else 0.05)
+        if ok != layer["ok"]:
+            raise ValueError(f"unexpected pass threshold for {name}")
+        index[name] = (ok, round(sig * 10000))
+    if not index or result["pass"] != all(ok for ok, _ in index.values()):
+        raise ValueError("inconsistent board verdict")
+    return index
+
+
+def compare_batch(evidence, manifest, paired, *, direct=False):
+    """Use the entire measurement, including regressions. Never select by score."""
+    if (evidence["dpi"], evidence["minimumConnectedPixels"], evidence["limitsMm2Exclusive"]) != (
+            2540, 4, {"silk": 1, "other": 0.05}):
+        raise ValueError("different comparison settings")
+    before, after = {}, {}
+    boards = set()
+    for board in evidence["boards"]:
+        seq = board["id"]
+        source = manifest[seq]
+        if seq in boards:
+            raise ValueError(f"duplicate board {seq}")
+        boards.add(seq)
+        if (Path(board["reference"]) != Path(source["包内 Gerber 目录"])
+                or board["sourceSha256" if direct else "originalPcbSha256"] != source["源 PCB SHA-256"]):
+            raise ValueError(f"different original or Gerber folder for {seq}")
+        if not direct and (board["originalPcb"] != source["包内 PCB 路径"]
+                           or board["sourceCommit"] != source["固定提交"]):
+            raise ValueError(f"different revision for {seq}")
+        layer_count = int(source["Gerber 层文件数"])
+        references = {}
+        for tag in ROUTES:
+            output = board["result"][tag]
+            values = scores(output)
+            old = scores(board["original"][tag]) if direct else None
+            if len(values) != layer_count or (direct and old.keys() != values.keys()):
+                raise ValueError(f"incomplete {seq} {tag}")
+            refs = board["layers"][tag] if direct else {x["label"]: x for x in output["layers"]}
+            if set(refs) != set(values):
+                raise ValueError(f"missing reference in {seq} {tag}")
+            for label, value in values.items():
+                key = seq, label
+                ref = refs[label]
+                identity = ref["ref"], ref["refSha256"]
+                if (not all(identity) or references.setdefault(label, identity) != identity
+                        or key not in paired or tag not in paired[key]):
+                    raise ValueError(f"unpaired reference for {seq} {label}")
+                ok, sig = paired[key][tag]
+                baseline = (ok, round(sig * 10000))
+                if direct and value != baseline:
+                    raise ValueError(f"superseded measurement for {seq} {label} {tag}")
+                before.setdefault(key, {})[tag] = old[label] if direct else baseline
+                after.setdefault(key, {})[tag] = value
+        if len(references) != layer_count or len({r[0] for r in references.values()}) != layer_count:
+            raise ValueError(f"inconsistent reference layers for {seq}")
+    if not boards:
+        raise ValueError("empty comparison batch")
+
+    def both(item):
+        return all(item[tag][0] for tag in ROUTES)
+
+    categories = []
+    for title, suffix in CATEGORIES:
+        keys = [k for k in after if k[1].endswith(suffix)]
+        if not keys:
+            continue
+        counts = Counter()
+        for k in keys:
+            a, b = before[k], after[k]
+            counts["before"] += both(a)
+            counts["both"] += both(b)
+            counts["gained"] += not both(a) and both(b)
+            counts["lost"] += both(a) and not both(b)
+            counts["changed"] += a != b
+            counts["different"] += b["lite"][1] != b["v5"][1]
+            for tag in ROUTES:
+                counts[tag] += b[tag][0]
+                counts[tag + "BeforePixels"] += a[tag][1]
+                counts[tag + "Pixels"] += b[tag][1]
+        categories.append(dict(title=title, layers=len(keys), **counts))
+    # Keep the individual layer deltas even when no layer crosses a threshold.
+    changes = []
+    for key in sorted(after):
+        if before[key] == after[key]:
+            continue
+        changes.append(dict(seq=key[0], layer=key[1], lost=both(before[key]) and not both(after[key]),
+                            beforePixels=[before[key][tag][1] for tag in ROUTES],
+                            afterPixels=[after[key][tag][1] for tag in ROUTES]))
+    failed = {seq for (seq, _), item in after.items() if not both(item)}
+    original_failed = {seq for (seq, _), item in before.items() if not both(item)}
+    return dict(boards=sorted(boards), layers=len(after), passed=len(boards - failed),
+                originalPassed=len(boards - original_failed), categories=categories, changes=changes)
+
+
+def format_batch(title, info, link, timestamp, direct):
+    count = len(info["boards"])
+    base = "复跑前" if direct else "同板直导"
+    change = (f"双路整板达标维持 {info['passed']}/{count}。"
+              if info["originalPassed"] == info["passed"] else
+              f"双路整板达标从 {info['originalPassed']}/{count} 变为 {info['passed']}/{count}。")
+    rows = ["", f"### {title}", "",
+            f"[{timestamp} 的逐层记录]({link})覆盖 {count} 块原板、{info['layers']} 个参考层。"
+            + change]
+    if direct:
+        rows.append("本批直导包含数值未变的板，面积变化按 2540 DPI 的整数像素核对。")
+        if count <= 30:
+            rows.append("板号为 " + "、".join(info["boards"]) + "。")
+    else:
+        rows.append("逐层对照同一批原板当前直导结果。整板使用复验的全部图层，回退照计，单列于千板直导之外。")
+    rows += ["", f"| 范围 | {base}双路达标 | Lite 达标 | V5 达标 | 双路达标 | 新增 | 回退 | 面积变化层 | 两路面积不同 |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for x in info["categories"]:
+        rows.append("| {title} | {before}/{layers} | {lite}/{layers} | {v5}/{layers} | {both}/{layers} | "
+                    "{gained} | {lost} | {changed} | {different} |".format(**x))
+    detail = [x for x in info["changes"] if direct or x["lost"]]
+    if detail:
+        label = "直导显著差变化" if direct else "相对同板直导的回退"
+        rows += ["", f"{label}（mm²）", "", "| 原板 | 层 | Lite 前后值 | V5 前后值 |",
+                 "|---|---|---:|---:|"]
+        for x in detail:
+            cells = [f"{a / 10000:.4f} → {b / 10000:.4f}"
+                     for a, b in zip(x["beforePixels"], x["afterPixels"])]
+            rows.append(f"| {x['seq']} | {x['layer']} | {cells[0]} | {cells[1]} |")
+    return rows
+
+
+def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
+    """Persist an explicit complete direct rerun, independent of changes in scores."""
+    sources = {r["序号"].zfill(4): r for r in manifest_rows}
+    record = results / "last-direct-run.json"
+    if receipt is not None:
+        evidence = json.loads(Path(receipt).read_text(encoding="utf-8"))
+        compare_batch(evidence, sources, paired, direct=True)
+        payload = dict(updated=datetime.now().astimezone().isoformat(timespec="seconds"), evidence=evidence)
+        write(record, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+    lines, summary = [], {}
+    if record.is_file():
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        try:
+            info = compare_batch(saved["evidence"], sources, paired, direct=True)
+        except (ValueError, KeyError, TypeError):
+            lines += ["", "已登记的直导复跑与当前主表不一致，未沿用其分层统计。"]
+        else:
+            summary["direct"] = info
+            lines += format_batch("已登记的原板直导复跑", info, "_dual_work/timed-final/last-direct-run.json",
+                                  saved["updated"], True)
+    for name, file, title in (("project", "kicad-max-project-fill-20261222.json", "同一批原板按工程规则复验"),
+                              ("standalone", "kicad-max-standalone-fill-20261222.json", "独立原板按 KiCad 本板设置复验")):
+        path = work / file
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            info = compare_batch(data, sources, paired)
+        except (ValueError, KeyError, TypeError) as error:
+            lines += ["", f"### {title}", "", f"复验数据未通过核对，未计入本节。{error}"]
+            continue
+        summary[name] = info
+        lines += format_batch(title, info, "_dual_work/" + file, data["updated"], False)
+    write(results / "layer-batches.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+    return lines

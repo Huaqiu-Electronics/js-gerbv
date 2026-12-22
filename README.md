@@ -129,11 +129,49 @@ node examples/example.js examples/out holes curves
 
 完整描边表取自 KiCad 10.0.0 的 `common/newstroke_font.cpp`（提交 `9ebcf62081014ae6480237526d6a8d13b393951e`）。用 `python3 scripts/import-kicad-newstroke.py /path/to/common/newstroke_font.cpp` 可重新生成数据和许可声明。
 
+## 多轮廓光圈
+
+`img.addFlashMultiPoly(x, y, rings, rotationDeg, clear)` 把同一符号的多条实心外环作为一个光圈放置一次。每条环为局部 `{x, y}` 顶点数组，可省略重复的闭合点。角度单位为度，默认 0。轮廓取并集，`clear` 默认为 `false`，设为 `true` 时清除整个并集。环与环之间没有连边。内孔需用独立清除操作或带孔区域表示。
+
+```js
+const left = [{ x: -2, y: 0 }, { x: -1, y: -1 }, { x: -1, y: 1 }];
+const right = left.map(({ x, y }) => ({ x: -x, y }));
+img.addFlashMultiPoly(10, 20, [left, right], 90);
+```
+
 ## KiCad 铜层对比
 
 正式验收直接导入样板包中的原始 `.kicad_pcb`。Lite 和 PCB_V5 分别生成 HQPCBX，各自重新打开、导出，逐层与样板同目录的 `Gerber/` 比对。两路数值相同仍需分别检查是否达标。原板流程无需调用 KiCad CLI。
 
 铜区成面、同层分岛及热焊盘连接在导入侧处理。已有填充按实际轮廓保存，单个铜区同层的各岛共用 ACTUAL，导出只读取正式几何表。禁止按外观猜测热桥、补岛或从参考 Gerber 反推输入。
+
+KiCad 从文件版本 `20221018` 起支持 `zone_layer_connections`。对更早版本中开启 `remove_unused_layers` 且缺少连接表的过孔和镀通孔焊盘，两路在制造导入时按物理层检查禁铺区、BASE 孔洞和优先级。同级优先同网，随后用同网 ACTUAL 逐岛检查钻孔接触。孔中心在实铜内或孔壁与有限边相交、相切才算接触。过孔还按 KiCad 6 的 `IsConnectedOnLayer` 排除完全位于过孔盘内的孤岛。显式空表、已有连接表和新版文件均不补算。判定只影响正式盘栈的铜层集合，不修改热桥、开窗或铜岛轮廓。
+
+解析铜区时，`*.Cu` 选取所有导体，`*In.Cu` 只选取实际内层，`F&B.Cu` 只选取两个外层。先按板内叠层合并通配、标准层名和同层别名，再按物理层归集 `filled_polygon`。省略层名的岛归入该铜区的首个启用层。若旧文件需要按最小线宽外扩，各层独立成面。验证见 Lite 的 `tests/kicadZoneLayers.test.ts`，包括物理层重名、同层多岛、热焊盘策略变化和有无描边两种缓存。
+
+同网过孔的连接按 KiCad 的 `ConditionallyFlashed` 和 `IsConnectedOnLayer` 处理。先求两个孔的共同层区间，再逐层判断圆的交叠。常驻层取铜盘半径，条件层取钻孔半径，直径以整数纳米除以二。圆心重合或圆心距小于半径和时建立对象连接，恰好相切不建立连接。一个共同层接触后，只有共同跨度内的层能由这对过孔保留。端层、显式铜区连接和其他导体的连接分别处理。栈键使用纳米盘径、孔径、起止层和实际保留层集。
+
+启用最小阻焊桥合并时，开窗并集中的孔只属于自己的外环。按 KiCad 的整数坐标和向左求交规则，在同一条 G36 轮廓内用往返线连接这些孔。孔内的独立开窗单独输出。整层清除极性会擦掉先画的岛。可用 Lite 的 `tests/kicadMaskPolygon.test.ts` 检查环内、孔内、孔中岛和环外四个位置。
+
+封装内的矩形 `fp_text_box` 按局部坐标导入。边框开关、线宽和线型决定是否落笔，空正文仍可有边框。正文锚点按局部角度与边距计算，再随封装旋转、平移一次。曲线细分和虚线生成的直线段在写入正式表时按 KiROUND 对称取整，负半纳米也远离零。双路回归见 Lite 的 `tests/kicadFootprintBox.test.ts`。
+
+自定义焊盘在导入时以整数纳米合并锚盘和原语。无显式圆角的实心 `gr_rect` 包含矩形本体，有笔宽时再并入四条圆帽笔画。实心 `gr_circle` 取圆心到端点的整数半径，加上笔宽整除二的结果，再离散和平移。旧式 `gr_arc` 的 `start` 表示圆心，`end` 表示弧起点，负扫角需交换端点。围成单岛时，内孔通过零宽往返桥写入正式焊盘轮廓，多个外环仍走复合路径。
+
+自定义焊盘中的空心 `gr_circle` 按 KiCad 的 `TransformRingToPolygon` 计算内半径。先把圆心、端点和笔宽转为整数纳米，取整圆心到端点的距离，再减去笔宽整除二的值。内半径非正时按实心圆与其他原语求并，正内半径仍保留环孔。边界回归见 Lite 的 `tests/kicadPadRing.test.ts`。
+
+检查自定义焊盘时可按闪光中心核对 Gerber 的 FreePoly 局部顶点和旋转角。比较闭环可消去相邻重复点、循环移动起点或整体反向，必须保留桥端的非相邻重复点。该检查用于定位差异，整层是否通过仍按同目录 Gerber 的显著差判断。
+
+带 `remove_unused_layers` 的镀通孔焊盘按 KiCad 的 `PAD::FlashLayer` 和 `NEVER_FLASHED` 判断条件铜环。保留 `keep_end_layers` 指定的端层和 `zone_layer_connections` 指定的铜层。检查其他层的同网走线时，使用实际圆孔或旋转槽孔和有限线段、圆弧的笔画。只触及外圈、与孔壁相切或穿过弧的弦均不产生连接。铜形偏移不移动钻孔。钻孔及工艺层独立写入。
+
+焊盘栈的 `front_inner_back` 和 `custom` 模式可按层给出独立的 `primitives`。单个无孔轮廓按本层尺寸和锚区成面，坐标只翻转一次，同侧阻焊和锡膏从该层轮廓计算。焊盘栈去重包含各层的实际轮廓，防止锚区尺寸相同的不同铜形共用定义。
+
+读取 `polygon` 和 `filled_polygon` 时，每条轮廓独立建链。按 KiCad 的 `parseOutlinePoints` 和 `SHAPE_LINE_CHAIN::Append`，仅当直线终点与前一点的整数纳米坐标完全相同时才跳过该点。保留 1 纳米短边、弧的到达边和非连续重复点。往返桥两端会被再次访问，整环去重会破坏孔的连通关系。
+
+边界中途回到起点时继续读取，直到 `pts` 结束。仅去掉与首点重合的显式尾点，闭合弧的参数随闭合边保留。共点的直线环按非零绕数成面，可在同一 BASE 下生成多个区域。V5 对已通过拓扑校验的单外环曲面及其直接孔保留原生线弧，避免再次做多边形并集时把圆弧离散为弦。ACTUAL 独立取自分层填充。
+
+自定义焊盘可由矩形或圆形锚盘、实心 `gr_poly`、带宽 `gr_line` 和三点 `gr_arc` 组成。两路在导入时按整数纳米做非零绕数并集。矩形由左上角加完整宽高构造，保留奇数纳米的余量。原语与锚盘共边时不放大锚盘或补描边。只有全部原语均可转换且结果为单个无孔外环时才使用该轮廓，有孔、多外环和其他原语仍由复合原语解析器处理。
+
+多边形点列内的弧按 KiCad 的 `SHAPE_LINE_CHAIN::Append` 和 `SHAPE_ARC::ConvertToPolyline` 转换，使用 1000 nm 的弧链误差、原始起终点和半步角采样。实心多边形有笔宽时，按整数半宽外扩。独立 `gr_arc` 按 `TransformArcToPolygon` 由弦长和弓高计算笔画，外缘内接、内缘外切，两端各加半圆端帽。按 KiCad 的 `SEG::Distance` 计算中点到有限弦段的距离，先将平方距离舍入为整数，再开方取整。距离不超过 1 nm 的独立弧按直线笔画处理，笔宽增加该距离。以上步骤只用于焊盘原语，铜区已有的热桥及分层填充仍使用 ACTUAL。
 
 旧版描边缓存先按 KiCad 的 `SHAPE_LINE_CHAIN::Simplify` 简化闭合直线链，再拆开往返桥还原孔。延长候选边时，所有中间点都必须落在边的包围盒内，且到线段的平方距离按整数纳米平方取整为零。含弧轮廓保留原有弧段。随后按非零绕数合并，以整数纳米半线宽外扩。外扩后重新成面，从孔的最左点向左求交并接入往返桥，孔内独立铜岛单列。
 
@@ -141,7 +179,59 @@ node examples/example.js examples/out holes curves
 
 Lite 的制造导入入口为 `convertKicadForGerber`。核验时应重新打开两路 HQPCBX，检查每层 ACTUAL 的区域、轮廓和段，再对照清单中的 Gerber 层数。双面锡膏和板框也纳入全层统计。
 
+设置 `KICAD100_LITE_ROOT`（包含 `dist` 的 Lite 目录）及 `HQPCB_CLI`（原生 CLI 可执行文件路径）后，在 js-gerbv 运行 `node --test scripts/kicad-zone-isolation.test.js`。测试在临时目录交错写入两层的填充岛。只改热连接方式、间隙和孤岛策略时，两次导入的正式铜形和铜层文件应保持一致。只移动顶层一个实际铜岛的边时，顶层输出必须改变，底层保持不变。缺少任一运行环境时测试显示跳过。
+
+同一测试还会核对制造文件中的禁铺区内环、机械孔和细铜线。Lite 的 `convertKicadForGerber` 与 V5 的 `HQPCB_CLI convert 输入.kicad_pcb 输出.hqpcbx` 用正式焊盘层、路径和轮廓表达几何。禁铺区第一个 polygon 是外环，后续 polygon 是孔。只在制图层声明的机械孔保留钻孔，不生成铜盘。KiCad 走线和图形按正式线宽出光圈，测试会逐条核对 0.001 mm 走线和 0.00254 mm 图形。引脚局部热连接参数和禁铺规则只供编辑，制造转换不保存这些快照。测试在重新打开文件后监控字段访问，防止导出器在数据为空时仍尝试从快照回填。
+
 在 `PCB_V5/temp-samples/PCB_Gerber_1000` 目录执行 `node _dual_work/run_kicad1000_dual.mjs --only 0605 --paste --edge --skip-html`，可完整复测指定原板。已有全量基线时，脚本会把 2540 DPI 下完成转换、导出及全层比较的各通路结果写入 `_dual_work/timed-final`，重算主表和铜层显著差前五项。单路复测保留另一通路。使用 `--no-summary-report` 时仅生成分板结果和指定的 JSON，主表不会自动更新。
+
+### 用工程规则计算铜区、丝印、阻焊和锡膏区并分别导入
+
+显式重铺时，临时副本还会刷新启用了 `remove_unused_layers` 的通孔焊盘及过孔的 `zone_layer_connections`。按对象类型和 KiCad 标识匹配，逐层读取重铺后的 `GetZoneLayerOverride`，只记录 `ZLO_FORCE_FLASHED`。空列表清除旧连接。端层保留、同网走线接触仍由各自规则处理。标识重复或重铺对象无法匹配时导入报错。原板直导保留原始连接信息。
+
+旧版过孔省略钻径时，显式重铺入口在载入工程后读取 KiCad 的 `GetDrillValue()`。同一网络的普通过孔和微孔分别取其生效的网络类钻径，保留单孔显式指定的正钻径。重开 HQPCBX 后比较两端的正式钻孔、网络、层跨度和逐层铜环。
+
+带轮廓字体的工程需要在导入和 Gerber 导出时使用相同的字体目录和 Fontconfig 配置。KiCad 同时请求粗体、斜体时依次传入两个 `FC_STYLE` 值。可以用 `fc-match 'Family:style=Bold,Italic'` 检查实际字面。缺少指定字体时，记录字体文件和配置版本，单列不同环境的比对结果。
+
+参考文件在出图前重铺过时，可另跑一次带工程设置的导入。使用带 `pcbnew` 的 KiCad Python、已构建的 Lite 和 PCB_V5。工程文件须与板同版本。默认查找同目录的同名 `.kicad_pro`，缺失时查找同名 `.pro`，两者都没有则报错。可用 `--project` 指定确切文件。`.kicad_dru` 默认从工程文件旁读取，也可用 `--rules` 指定。可通过 `KICAD100_LITE_ROOT` 和 `KICAD100_V5_CLI` 指定构建路径。
+
+清单中的上游路径指向 ZIP 内的板时，可用 `--archive-board 'original.zip!/hw/Board.kicad_pcb'` 代替 `--project` 和 `--rules`。提供清单固定提交的 ZIP 及精确条目路径。脚本先核对 ZIP 内 PCB 与本地原板的 SHA-256，再将包内同目录、同名的工程设置和可选规则复制到临时目录，优先使用 `.kicad_pro`。PCB 或设置条目重复、缺少同名工程或原板字节不同时会报错。两个导入器读取本地原板。参考 Gerber 始终取自该原板旁的 Gerber 目录。
+
+旧版 `.pro` 的 `version` 可位于文件头或 `[pcbnew]` 段。仅在其他分区声明版本号的文件无法通过校验。KiCad 的设置管理器在临时目录中迁移工程。工程设计设置从版本 1 迁移到版本 2 时，阻焊外扩、最小阻焊桥宽、锡膏余量及比例回到板级 setup。导入脚本读取 KiCad 的实际值，长度按整数纳米转换，保留封装和焊盘覆盖值。
+
+```bash
+export KICAD_PYTHON=/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3
+python3 scripts/import-kicad-zones.py Board.kicad_pcb /tmp/board-zones \
+  --project original/Board.kicad_pro
+PYTHONPATH=../gerber_compare ../gerber_compare/.venv/bin/python \
+  scripts/compare-kicad-gerber.py --both Board.kicad_pcb /tmp/board-zones
+```
+
+`--both` 只读取一次原板旁的 Gerber 层清单。Lite 与 V5 依次对照同一组参考文件，任一通路有失败层或缺失非空层都会返回非零退出码。两份输出若发生相同的偏移，也会分别报差。
+
+[工程规则双路复验](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_PROJECT.md)列出原始 PCB 和对应提交的工程设置、规则及逐层结果。这批数据单列，便于与只读原板缓存的[千板直导结果](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000.md)区分。V5 命令行在另存 HQPCBX 前等待后台空间索引重建结束，避免 SQLite 共享库的表锁干扰导出。
+
+铜区按原板层表中的文件标识回填，保留自定义铜层名，忽略可选显示别名。丝印、阻焊、锡膏区取各自的实际岛和往返桥，按 KiCad 文件标识（如 `B.SilkS`）写层。阻焊和锡膏仍应用各自的开窗规则。启用最小阻焊桥合并时，圆形焊盘和整数半轴相等的椭圆焊盘在板上形心采样，焊盘角度只影响非圆腰孔的轴向。
+
+也可分别调用生产入口。Lite 的 `kicad-hqpcbx` 同样支持这些重铺参数。
+
+```bash
+../PCB_V5/lite/dist/hqpcb-lite-cli kicad-gerber --in Board.kicad_pcb \
+  --out /tmp/Board.zip --hqpcbx /tmp/Board.lite.hqpcbx \
+  --refill-zones --kicad-project original/Board.kicad_pro
+../PCB_V5/cmake-build-release/Runtime/App/HQPCB_CLI convert Board.kicad_pcb \
+  /tmp/Board.v5.hqpcbx --refill-zones --kicad-project original/Board.kicad_pro
+```
+
+两端独立启动各自随包的 `refill_zones.py`，可用 `--kicad-rules FILE` 指定自定义规则。普通铜区按 KiCad 的 `uuid` 或旧版 `tstamp` 精确匹配。旧式十六进制时间戳重复时先按板上物理层名区分。同一层仍重复时，按源 polygon 的外环和内孔顺序逐点核对 KiCad 整数纳米坐标。匹配只使用设计边界，不读取缓存岛、填充结果或参考图形。边界仍重名、坐标不一致、标识缺失或无法匹配时中止导入。禁布区参与规则计算，保留其原始定义。脚本在隔离目录更新实际填充，保留原始边界、网络、连接规则、各层铜岛和往返桥。更新旧式描边填充时同步标记实际边界，避免导入后再次扩张。
+
+对于包含泪滴区或启用了泪滴的焊盘、走线和过孔，两端在另一份临时副本上调用 KiCad 10 的 `pcb drc --refill-zones --save-board`。KiCad 会先更新泪滴，再计算普通区。导入器只取计算出的填充和带有 `(attr (teardrop ...))` 的生成区集合。旧版数字网络按原板声明的网络名精确还原，找不到唯一网络时报错。可用 `KICAD_CLI` 指定可执行文件，macOS 自带 Python 默认使用同一 KiCad.app 中的 CLI，其他环境从 PATH 查找。重铺不读取参考 Gerber。
+
+双路脚本的输出目录须为新目录。两路分别生成 `lite.hqpcbx` 和 `v5.hqpcbx`，重新打开并核对 BASE、ACTUAL、网络及分岛后，导出到 `lite/` 和 `v5/`。比较命令始终指向原始 PCB，复核它旁边的全部 Gerber 层。带工程重铺的结果单列，不能计入原板直导统计。
+
+对于已核实没有同名工程和自定义规则的独立 PCB，可显式执行 `python3 scripts/import-kicad-zones.py Board.kicad_pcb /tmp/board-zones --standalone`。脚本让 `KICAD_PYTHON` 中的 pcbnew 在私有副本上载入并另存本板设置，再由两端分别从原板重铺。原目录存在同名工程或规则时拒绝执行，不能与 `--project`、`--rules`、`--archive-board` 合用。复测时将这类结果单列。
+
+显式重铺时，Lite 和 V5 的共享导入脚本也会处理 `gr_curve` 和 `fp_curve` 的点线、虚线和点划线。用 KiCad 的有效设计公差离散曲线，按出图参数和笔宽连续推进描边，跨顶点保留未走完的墨段和间隙。转换结果作为板级或封装局部直线进入常规导入，实线曲线保持原有路径。这个步骤依赖 pcbnew，普通直导不会执行。
 
 ### 单独诊断重铺差异
 
@@ -156,6 +246,12 @@ python3 scripts/prepare-kicad-gerber-source.py Board.kicad_pcb /tmp/board-prepar
 
 ### KiCad 原板逐层核对
 
+[千板报告的原板逐层进度](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000.md#原板逐层进度)按参考层名和原板编号核对 Lite、V5。首表展示直导全量及相对固定快照的新增、回退。后续分表分别列出已登记的直导复跑、同提交工程复验和独立板复验。比较基准为各板同目录 Gerber，工程分表的前后值使用同一组原板当前直导成绩。每批完整计入，包括回退和未变化的层。
+
+生成器使用 `scripts/kicad_layer_progress.py`，样板工作目录 `_dual_work/` 下的同名文件随生成器部署。直导批次完成全层复测并写入 `timed-final` 后，使用 `python3 _dual_work/run_timed_batch.py --run timed-final --publish-only --direct-replay 批次记录.json` 登记原板、两路、每层前后值和参考哈希。记录结构见[本轮五板直导](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/kicad-max-class-direct-20261222.json)。日常仅发布时省略 `--direct-replay`，登记结果与主表一致才重用。判定未变的面积变动也按整数像素统计，可查 `timed-final/layer-batches.json`。执行 `python3 -m unittest scripts.test_kicad_layer_progress` 检查统计逻辑。
+
+V5 写入的 `|/` 可表示网名中的竖线，也可表示列分隔符后跟斜线。Lite 的 HQPCBX 表读取器按正式网络类的成员 ID、类名和表头列位置核验。有类表时要求成员唯一，无类表时要求两列间距均精确引用正式规则。只有拆分唯一才重绑定，缺引用或仍有歧义时保留原解析，由双路过孔及网络核验暴露差异。
+
 使用已构建的 Lite 和安装了 `gerber_viewer` 依赖的 Python 环境。以下命令从原板生成新的制造用 HQPCBX 和 Gerber ZIP，比较时只读原板旁的 `Gerber/`。
 
 ```bash
@@ -168,6 +264,74 @@ PYTHONPATH=../gerber_compare ../gerber_compare/.venv/bin/python \
 第二个参数也可传入已导出的 Gerber 目录。脚本按唯一的 `.gbrjob` 中的 `FileFunction` 配对，逐一核对目录中的全部 `.gbr`。漏列、重复映射或缺少非空层都会报错。空参考层允许省略对应输出。比较保留文件原始坐标，平移和镜像造成的差异都计入结果。按 2540 DPI 和四像素连通域门槛计算显著差面积，丝印须小于 1 mm²，其余层须小于 0.05 mm²。
 
 制造导入把源板边界和分层填充写入 BASE、ACTUAL 及轮廓段表，同一铜区同一层的多个岛共享 ACTUAL。导出不会按宿主热连接规则重铺。复验重铺副本时，仅替换第一条命令的输入及输出路径，比较命令仍指定原板和新 ZIP。
+
+用下面的命令单独核对两份制造用 HQPCBX。默认从相邻的 `PCB_V5/lite` 加载已构建的 ORM，可用 `KICAD100_LITE_ROOT` 指定其他 Lite 目录。
+
+```bash
+node scripts/check-kicad-copper.js Board.lite.hqpcbx Board.v5.hqpcbx
+node --test scripts/check-kicad-copper.test.js
+```
+
+脚本检查铜区旁路字段、每区 ACTUAL 数量和逐段闭合情况。按层、铜区、岛及轮廓类型比较有向段，允许数据库 ID 和岛的存储顺序不同。区域摘要一致只说明两路实际铜形记录一致，Gerber 验收仍须分别执行。
+
+`netGeometrySha256` 将每个铜区的层、BASE、ACTUAL 和泪滴标记与 `constraint_net` 中的网络名配对。无网区单独表示，非零网络 ID 必须能解析。这样可发现同一组填充岛被移到另一网络的情况。两路网络序号允许不同。
+
+### KiCad 旋转长圆光圈
+
+Lite 和 V5 导入后共用的 KiCad 光绘路径按 `GERBER_PLOTTER::FlashPadOval` 生成 `AMHorizOval`。竖长盘先交换长短轴，源角加 90°，大于 180° 时减一次 180°。长短轴之差先按整数纳米除以二，再旋转正、负两端。输出保留正端在前的有向参数。两端对调时理想轮廓相同，比较器在栅格化宏的过程中可能产生边缘像素差。测试同时核对铜层和阻焊层的完整光圈参数。
+
+泪滴由源文件的 `(attr (teardrop (type padvia)))` 或 `track_end` 声明。制造导入把直线边界及其孔按整数非零绕数成面，同一源边界可以有多个 BASE 区域。含弧边界保留正式弧段。每个铜层的已有填充独立写入 ACTUAL，空层不会补画泪滴。热焊盘的连接状态取自实际铜形，不根据孔径、名称或优先级推断。
+
+当布尔运算后的 BASE 在完全相同的整数顶点上形成多个闭环时，导入器拆出有向闭环，按相对绕向和包含关系区分同向的岛、共点的孔与孔内岛。该步骤只处理设计边界。ACTUAL 中表示热桥或内孔的往返段保留原序，独立填充岛仍归入同一源铜区和目标层。
+
+`sha256` 对照实际铜形，`baseActualSha256` 核对每个铜区的边界与实际填充配对，`teardropSha256` 另核验泪滴的层、BASE 与 ACTUAL 的归属，包括未填充的泪滴。BASE 闭环允许换起边，方向和整数坐标仍须相同。任一摘要不同，核验命令返回非零。
+
+`viaLayersSha256` 通过对象树关联过孔、焊盘栈、铜环与钻孔。每个过孔按实际坐标、网络名、跨度、钻径及各层铜环尺寸核对，保留重数。铜环可能被同层实心铜区覆盖，所以还要单独核验这些表。两路导出的面积都通过也不能替代这项检查。
+
+KiCad 10 的具名走线和过孔直接按对象内的网名关联。旧格式按板级编号查找，零号保持无网。路径负责保存网络，走线段只写几何列。未指定正钻径的旧式过孔使用板内网络类的普通孔或微孔钻径，显式钻径优先。制造导入重铺后，按对象身份更新条件铜环的区域连接，清除失效的旧层列表，独立保留走线连接。可用 `scripts/kicad-zone-isolation.test.js` 和 `scripts/test_import_kicad_zones.py` 验证两路重新打开工程后的关联及闪绘位置。
+
+### 查看原板对齐进度
+
+[KiCad1000 主报告](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000.md)分别统计整板和逐层成绩。按板号与层名配对后，“仅一路达标”表示两路的通过判定不同。即使此项为零，仍需查看每层对同目录 Gerber 的显著差。主报告保留固定快照以来的累计变化和最近一次成绩变化，重复发布不会抹掉上一次分层差值。
+
+自定义焊盘的正余量在导入时按整数纳米外扩。两路按半径和弦高确定圆角分段，按外环与孔写入正式开窗轮廓。阻焊最小桥宽只作用于阻焊。锡膏层独立计算本层余量。[分批复测记录](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md)区分旧主表和代码改动前的即时基线。
+
+### KiCad 图形网格
+
+制造导入在封装放置后展开 `hatch`、`reverse_hatch` 和 `cross_hatch`。斜线截距和交叉网格的原点取自板坐标。原图形保留描边，填充岛、直属孔和孔内的独立岛写入正式面、轮廓和段表。铜区的实际填充仍由各层已有的铜岛决定。
+
+配置 `KICAD100_LITE_ROOT` 和 `HQPCB_CLI` 后运行 `node --test scripts/kicad-hatch.test.js`，可验证负坐标的网格相位、反向斜线、交叉填充和孔内岛的归属。两路都重新打开 HQPCBX 再导出。
+
+单行 Newstroke 的网格避让使用字进和墨迹边界。更新 `lib/hershey-newstroke.json` 后，运行 `node scripts/kicad-hatch-ink.js` 可从同一份字体表重新生成原生导入器的 `KicadHatchInk.inc` 内容。输出只包含字体度量，与具体板和 Gerber 无关。
+
+### KiCad 轮廓文字和非铜区
+
+两路导入均在解析时处理文本缓存的有效期。普通板级文字、封装文字和属性按正式标签重绘。文本框和表格只在声明了字体、缓存文字与角度均相符时转换缓存轮廓。阴文先扣除字形，孔内的实心岛单独建面。阻焊、锡膏和丝印区域只转换已有的分层填充，缺少填充时不从边界补面。
+
+复现实心轮廓字时，两路共用同一份 FreeType 探针和 Fontconfig 配置。探针需要 FreeType、HarfBuzz、pkg-config，样式读取需要 `fc-scan`。在 js-gerbv 源目录执行以下命令。
+
+```bash
+cc -O2 scripts/ft-kicad-outline.c $(pkg-config --cflags --libs freetype2 harfbuzz) -lm -o scripts/ft-kicad-outline
+export JSGERBV_KICAD_FT_PROBE="$PWD/scripts/ft-kicad-outline"
+node --test scripts/kicad-outline.test.js
+```
+
+如需补充本机字体目录，在独立的 Fontconfig XML 中用 `include` 引入系统配置，用 `dir` 指定字体目录，并将 `FONTCONFIG_FILE` 指向该 XML。整批使用同一个环境。记录实际的字体文件和版本，缺字时的系统替代会影响所有含文字的层，包括铜和阻焊。未随 npm 包分发探针或字体。
+
+KiCad 请求斜体而匹配的字体族缺少该样式时，探针在 HarfBuzz 排版后使用 KiCad 的 12° FreeType 矩阵。字形轮廓改变，字距保持不变。已匹配的斜体字面不再倾斜。验证时以原板同目录的 Gerber 为准，局部原生出图仅用于定位差异。
+
+轮廓文字在制表符处分段排版，按 KiCad 的四空格制表位推进。与 KiCad 10 的 `OUTLINE_FONT::GetTextAsGlyphs` 一致，逐个绘制 HarfBuzz 返回的字形，同一字符簇内的附加符号也参与绘制。每步将 `x_advance` 加到整数游标，`x_offset` 不参与游标推进。TrueType 二次曲线按 KiCad 的抛物线积分分段方法及默认 `FontErrorSize=2` 计算采样位置。
+
+不同 FreeType、HarfBuzz 版本可能影响轮廓和字距。macOS 上复现 KiCad 10.0.7 的出图环境时，可用下列命令改为链接该应用随附的动态库。生成的程序依赖该安装路径。修改探针后重新编译并构建使用它的 Lite 运行包。
+
+```bash
+frameworks="/Applications/KiCad/KiCad.app/Contents/Frameworks"
+cc -O2 scripts/ft-kicad-outline.c $(pkg-config --cflags freetype2 harfbuzz) \
+  "$frameworks/libfreetype.6.dylib" "$frameworks/libharfbuzz.0.dylib" \
+  -Wl,-rpath,"$frameworks" -lm -o scripts/ft-kicad-outline
+export JSGERBV_KICAD_FT_PROBE="$PWD/scripts/ft-kicad-outline"
+node --test scripts/kicad-outline.test.js
+```
 
 ## 性能基准
 

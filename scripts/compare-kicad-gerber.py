@@ -91,14 +91,31 @@ def significant_area(reference, exported):
     return float(significant) / transform[0] ** 2
 
 
-def compare(layers, folder):
+def compare(layers, folder, route=""):
     passed = True
     for name, (reference, function) in layers.items():
         area = significant_area(reference, folder / name)
         limit = 1.0 if function.split(",")[0] == "Legend" else 0.05
         ok = area < limit
         passed &= ok
-        print(f"{'PASS' if ok else 'FAIL'}  {area:.4f} mm²  {function}  {reference.name}")
+        print(f"{route}{'PASS' if ok else 'FAIL'}  {area:.4f} mm²  {function}  {reference.name}")
+    return passed
+
+
+def compare_both(layers, root):
+    # Always check both conversions against the same immutable reference list.
+    # An agreement between the two exports is not an acceptance criterion.
+    for route in ("lite", "v5"):
+        if not (root / route).is_dir():
+            raise ValueError(f"Missing export directory {root / route}")
+    passed = True
+    for route in ("lite", "v5"):
+        for name, item in layers.items():
+            try:
+                passed &= compare({name: item}, root / route, route + "  ")
+            except (KeyError, OSError, ValueError) as error:
+                passed = False
+                print(f"{route}  ERROR  {name}  {error}", file=sys.stderr)
     return passed
 
 
@@ -106,9 +123,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("board", type=Path, help="original .kicad_pcb beside Gerber/")
     parser.add_argument("export", type=Path, help="exported Gerber directory or Lite ZIP")
+    parser.add_argument("--both", action="store_true", help="check lite/ and v5/ in a dual import directory")
     args = parser.parse_args()
     try:
         layers = reference_layers(args.board)
+        if args.both:
+            return int(not compare_both(layers, args.export))
         if args.export.is_dir():
             return int(not compare(layers, args.export))
         # Lite ZIP uses one subdirectory. Copy only known leaf names into a private directory.

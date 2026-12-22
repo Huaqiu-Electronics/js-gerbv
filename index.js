@@ -547,6 +547,11 @@ function wrapImage(native, handle, layerOpts) {
       }
       return img;
     },
+    // One symbol, one exposure. Each ring is an independent filled outline.
+    addFlashMultiPoly(x, y, rings, rotationDeg = 0, clear = false) {
+      native.addFlashMultiPoly(handle, x, y, rings, rotationDeg, clear);
+      return img;
+    },
     addFlashThermal(x, y, outerDiam, innerDiam, gapMm, rotationDeg, clear) {
       if (typeof native.addFlashThermal === "function") {
         native.addFlashThermal(

@@ -1,5 +1,7 @@
 """Run with the gerber_compare Python environment and PYTHONPATH."""
 
+from contextlib import redirect_stdout, redirect_stderr
+import io
 import json
 from pathlib import Path
 import runpy
@@ -45,6 +47,28 @@ class KiCadGerberComparison(unittest.TestCase):
         (self.folder / "unlisted.gbr").touch()
         with self.assertRaises(ValueError):
             compare["reference_layers"](self.board)
+
+    def test_identical_shifted_exports_cannot_pass_and_one_error_does_not_hide_v5(self):
+        root = self.board.parent / "outputs"
+        gold = self.folder / "board.gbr"
+        gold.write_text("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\nD10*\n"
+                        "X0001000000Y0001000000D03*\nM02*\n")
+        layers = {"CopperTop.GTL": (gold, "Copper,L1,Top")}
+        for route in ("lite", "v5"):
+            (root / route).mkdir(parents=True)
+            (root / route / "CopperTop.GTL").write_text(gold.read_text().replace("X0001", "X0004"))
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(compare["compare_both"](layers, root))
+        self.assertEqual(output.getvalue().count("FAIL"), 2)
+        (root / "lite" / "CopperTop.GTL").unlink()
+        (root / "v5" / "CopperTop.GTL").write_bytes(gold.read_bytes())
+        with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(compare["compare_both"](layers, root))
+        self.assertIn("lite  ERROR", err.getvalue())
+        self.assertIn("v5  PASS", output.getvalue())
+        (root / "lite" / "CopperTop.GTL").write_bytes(gold.read_bytes())
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(compare["compare_both"](layers, root))
 
 
 if __name__ == "__main__":
