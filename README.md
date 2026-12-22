@@ -139,6 +139,25 @@ const right = left.map(({ x, y }) => ({ x: -x, y }));
 img.addFlashMultiPoly(10, 20, [left, right], 90);
 ```
 
+## Altium 板框原生指令复核
+
+正式导出保留闭合板框。下列命令只用于诊断样例 Gerber 中的初始省轴和弧后顶点问题，默认关闭。复现文件带有 `COMPARISON ONLY` 标记，可能含初始坐标未定义或两端半径不同的圆弧，**不可用于生产**。
+
+在 js-gerbv 根目录执行。样例目录应有两种 PcbDoc、四路正式导出和逐层报告。脚本默认使用相邻 PCB_V5 的 Lite 构建和 gerber_compare 环境。可用 `AD100_LITE_ROOT` 指定 Lite 构建根目录。
+
+```sh
+root=../PCB_V5/temp-samples/Altium_400plus_2
+work=$(mktemp -d)
+node scripts/ad-profile-trace.js "$root" > "$work/trace.jsonl"
+node scripts/ad-profile-replay.js --comparison-only "$work/isolated" "$root" AD024 AD048 AD038
+../gerber_compare/.venv/bin/python scripts/compare-ad-profile-replay.py "$root" "$work/isolated"
+node --test scripts/ad-profile-replay.test.js
+```
+
+第一步独立检查两种输入的外框顶点、指令字段及坐标。不计 G36/G37 内的挖槽。每行记录一块板，`different` 为不同指令数，`maxDelta` 以 0.00001 mm 计，`uncheckedDirection` 为未能从轴向入口确认旋向的弧数。
+
+复现步骤逐通路核对正式 X36 单外框，只接受能用整数坐标精确验证的直线和轴向起止弧。任一通路不符即停止。输出目录必须为新目录。生成时不读取参考 Gerber，后续比较器独立读取样例、核对文件哈希，在 2540 DPI 下直接比较已扣除图纸原点的 X45 指令。结果写入独立的 `comparison.json`，不计入正式通过率。
+
 ## KiCad 铜层对比
 
 正式验收直接导入样板包中的原始 `.kicad_pcb`。Lite 和 PCB_V5 分别生成 HQPCBX，各自重新打开、导出，逐层与样板同目录的 `Gerber/` 比对。两路数值相同仍需分别检查是否达标。原板流程无需调用 KiCad CLI。
