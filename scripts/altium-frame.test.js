@@ -133,3 +133,35 @@ test("AD paragraph terminator does not consume an explicit empty line", t => {
   assert.deepEqual(draw("H\n\n", "bottom"), [[840, 1540]]);
   assert.deepEqual(draw("H\n\nH", "top"), [[-700, 0], [-2380, -1680]]);
 });
+
+test("lower-left ink dimensions constrain ascenders and descenders on the same grid", t => {
+  const draw = fixture(t);
+  const opts = { boxWidth: 0, boxHeight: 0, align: "left", altiumDeviceEm: 13 };
+  const render = extra => draw("g", "bottom", 0, { ...opts, ...extra });
+  // At 1001 ppem, the top of H rounds to 701, while the two edges
+  // of g round separately to 400 and -200. Rounding the span gives 601.
+  const pixel = 999 * 0.00000254;
+  const cap = { text: "H", width: 300 * pixel, height: 701 * pixel, bottom: true };
+  const desc = { ...cap, text: "g", height: 600 * pixel };
+  const expected = render({ altiumDeviceEm: 1001 });
+  assert.notDeepEqual(expected, render({}));
+  assert.deepEqual(render({ altiumInkGroup: [cap, desc] }), expected);
+  assert.deepEqual(render({ altiumInkGroup: [desc, cap] }), expected);
+  // A contradictory label invalidates the grid for the entire group.
+  assert.deepEqual(render({ altiumInkGroup: [cap, desc, { ...desc, height: 601 * pixel }] }), render({}));
+});
+
+test("rotated free labels retain the local ink anchor without scaling to board bounds", t => {
+  const draw = fixture(t);
+  const opts = { boxWidth: 0, boxHeight: 0, align: "left", inkSize: { width: 9, height: 12 } };
+  assert.deepEqual(draw("g", "bottom", 90, opts), [[0, 600]]);
+});
+
+test("a natural ink anchor keeps the glyph height and accounts for the descender", t => {
+  const draw = fixture(t);
+  for (const angle of [0, 90]) for (const mirrorX of [false, true]) {
+    const opts = { boxWidth: 0, boxHeight: 0, align: "left", mirrorX, inkSize: "auto" };
+    assert.deepEqual(draw("g", "bottom", angle, opts), [[0, 600]]);
+    assert.deepEqual(draw("g", "baseline", angle, opts), [[-200, 400]]);
+  }
+});

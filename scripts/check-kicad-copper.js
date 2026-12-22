@@ -20,6 +20,13 @@ function byParent(rows, field) {
   return index;
 }
 
+// 一条正式记录只能归属一个父对象。遍历后仍有子行，表示存在未纳入摘要的孤岛或断链。
+function take(index, id) {
+  const rows = index.get(id);
+  index.delete(id);
+  return rows;
+}
+
 // ORM 将省略的整数列还原为默认的 0。拒绝不完整数值以免哈希时变成 null。
 function integer(value) {
   const n = Number(value || 0);
@@ -88,11 +95,65 @@ function inspectViaLayers(project) {
   return { vias: vias.length, rings, viaLayersSha256: digest(connections.sort()) };
 }
 
-function inspectCopper(project) {
+// 直导核验按源区分组，保留同层同网的重复岛。空区也参与比较。
+function zoneGroup(layer, name, drop, islands) {
+  return digest([layer, name || null, Number(drop), islands.slice().sort()]);
+}
+
+// 输入为扫描并完成 Y 翻转的板。旧描边填充已由导入器还原，此处不重铺也不改变边界。
+function sourceGroups(board, { dbu, mapKicadLayer }) {
+  const nets = new Map(board.nets.map(net => [net.id, net.name]));
+  const layerId = name => mapKicadLayer(name, board.copperCount, board.copperLayerNames);
+  const groups = [];
+  for (const zone of board.zones) {
+    if (zone.isKeepout || (!zone.fills.length && zone.outline.length < 3)) continue;
+    const layers = new Map();
+    for (const target of zone.layers) {
+      const id = layerId(target);
+      if (id !== undefined && id < board.copperCount) layers.set(id, []);
+    }
+    if (!layers.size) continue;
+    const name = zone.netName || (zone.netId > 0 && nets.get(zone.netId));
+    assert.ok(!zone.netId || name, "源铜区网号无法解析");
+    for (const fill of zone.fills) {
+      const id = layerId(fill.layer);
+      if (id >= board.copperCount) continue;
+      assert.ok(layers.has(id), "实际铜岛不属于源铜区的任何目标铜层");
+      const points = fill.pts.slice();
+      const last = points.at(-1);
+      if (points.length && dbu(last.xMm) === dbu(points[0].xMm) && dbu(last.yMm) === dbu(points[0].yMm)) {
+        if (last.isArc && !points[0].isArc) points[0] = last;
+        points.pop();
+      }
+      assert.ok(points.length >= 3, "源填充岛不足三点");
+      const edges = points.map((p, i) => {
+        const q = points[(i + 1) % points.length];
+        const xy = [dbu(p.xMm), dbu(p.yMm), dbu(q.xMm), dbu(q.yMm)];
+        return q.isArc ? [2, ...xy, dbu(q.cxMm), dbu(q.cyMm), dbu(q.radiusMm), +!!q.clockwise]
+          : [1, ...xy, 0, 0, 0, 0];
+      });
+      // 每个 filled_polygon 对应一个 region，其孔和热桥保留在有向边序列中。
+      layers.get(id).push(digest([[1, digest(edges)]]));
+    }
+    for (const [layer, islands] of layers) {
+      groups.push(zoneGroup(layer, name && name.trim(), !!zone.isTeardrop, islands));
+    }
+  }
+  return groups.sort();
+}
+
+function inspectCopper(project, expectedGroups) {
   const pours = project.rows("copper_pour");
-  // 没有铜区的板也可能含自定义焊盘，逐层检查正式焊盘几何。
-  for (const pad of project.rows("pad_geometry")) {
-    assert.ok(!pad.raw_geom_json && !pad.fill_options_json, "制造焊盘含旁路字段");
+  // 旧工程可能只在引脚上保留源对象，焊盘表和铜区表的检查无法覆盖它。
+  for (const pin of project.rows("symbol_pin_def")) {
+    assert.ok(!pin.raw_pin_obj, "制造引脚含旁路字段 symbol_pin_def.raw_pin_obj");
+  }
+  // 走线、图形和自定义焊盘也能直接出铜。没有铜区时同样检查。
+  for (const table of ["pad_geometry", "trace_segment", "area_figure", "graphic_path", "line_figure"]) {
+    for (const row of project.rows(table)) {
+      assert.ok(!row.raw_geom_json && !row.fill_options_json,
+        `制造${table === "pad_geometry" ? "焊盘" : table}含旁路字段`);
+    }
   }
   // net_id 是本次导入分配的序号。独立打开两个数据库后只比较正式网络名。
   const nets = new Map(project.rows("constraint_net").map(row => [integer(row.id), row.netname]));
@@ -104,6 +165,7 @@ function inspectCopper(project) {
   const groups = [];
   const bases = [];
   const connections = [];
+  const imported = [];
   let baseRegions = 0;
   let baseSegments = 0;
   const drops = [];
@@ -112,7 +174,7 @@ function inspectCopper(project) {
     // 空 BLOB 在文本格式中的默认标记是反斜杠、b 和空格。
     assert.ok(!contour.ring_data || contour.ring_data === "\\b ", "发现轮廓快照");
     assert.equal(integer(contour.is_closed), 1, "铜区轮廓未闭合");
-    const edges = segments.get(contour.id);
+    const edges = take(segments, contour.id);
     assert.ok(edges?.length, "铜区轮廓缺少正式段");
     edges.sort((a, b) => integer(a.seq_no) - integer(b.seq_no));
     if (base) {
@@ -140,7 +202,7 @@ function inspectCopper(project) {
 
   function regionHashes(islands, base) {
     return islands.map(island => {
-      const loops = contours.get(island.id);
+      const loops = take(contours, island.id);
       assert.ok(loops?.length, "铜区区域缺少轮廓");
       return digest(loops.map(loop => ring(loop, base)).sort());
     }).sort();
@@ -148,16 +210,17 @@ function inspectCopper(project) {
 
   for (const pour of pours) {
     assert.ok(!pour.raw_geom_json && !pour.fill_options_json, "制造铜区含旁路字段");
-    const rows = geometry.get(pour.id) || [];
+    const rows = take(geometry, pour.id) || [];
+    assert.ok(rows.every(g => g.geom_role === "BASE" || g.geom_role === "ACTUAL"), "铜区含未知几何角色");
     assert.equal(rows.filter(g => g.geom_role === "BASE").length, 1, "铜区应有一个 BASE");
     const actual = rows.filter(g => g.geom_role === "ACTUAL");
     assert.ok(actual.length <= 1, "同一铜区的岛未共用 ACTUAL");
     // 空铜区可能只有 BASE，或者保留空 ACTUAL。两者均不应在制造图上出铜。
-    const islands = (actual.length && regions.get(actual[0].id)) || [];
+    const islands = (actual.length && take(regions, actual[0].id)) || [];
     const hashes = regionHashes(islands, false);
     // 即使实际出铜相同，也要能发现 BASE 上丢失的岛或错配的填充。
     const base = rows.find(g => g.geom_role === "BASE");
-    const parts = regions.get(base.id);
+    const parts = take(regions, base.id);
     assert.ok(parts?.length, "铜区缺少 BASE 区域");
     baseRegions += parts.length;
     const pair = [integer(pour.layer_id), regionHashes(parts, true), hashes];
@@ -167,12 +230,20 @@ function inspectCopper(project) {
     assert.ok(netId === 0 || (netId > 0 && name), "铜区指向不存在的网络");
     // 同层同网的两个区也必须保持各自的 BASE 和 ACTUAL 配对。空岛和无网区同样参与。
     connections.push(digest([name, pair, integer(pour.is_teardrop)]));
+    if (expectedGroups) imported.push(zoneGroup(pair[0], name, integer(pour.is_teardrop), hashes));
     if (integer(pour.is_teardrop)) drops.push(pair);
     if (!islands.length) continue;
     result.actual++;
     result.regions += islands.length;
     // 保留分组、层和有向段顺序。记录 ID、岛顺序和铜区顺序允许不同。
     groups.push([integer(pour.layer_id), digest(hashes)]);
+  }
+  for (const [name, index] of Object.entries({ geometry, regions, contours, segments })) {
+    assert.equal(index.size, 0, `铜区存在未归属的 ${name}`);
+  }
+  if (expectedGroups) {
+    assert.deepEqual(imported.sort(), expectedGroups, "源区与正式 ACTUAL 的层、网络、泪滴或铜岛分组不一致");
+    result.sourceGroupsSha256 = digest(imported);
   }
   return { ...result, sha256: digest(groups.sort()), baseRegions, baseSegments,
     baseActualSha256: digest(bases.sort()), netGeometrySha256: digest(connections.sort()),
@@ -182,15 +253,22 @@ function inspectCopper(project) {
 
 if (require.main === module) {
   const files = process.argv.slice(2);
-  if (files.length !== 2) {
-    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx");
+  if (files.length !== 2 && files.length !== 3) {
+    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb]");
     process.exitCode = 2;
   } else {
     const lite = process.env.KICAD100_LITE_ROOT || path.resolve(__dirname, "../../PCB_V5/lite");
     const { loadProject } = require(path.resolve(lite, "dist/orm/index.js"));
+    let expected;
+    if (files.length === 3) {
+      const src = path.resolve(lite, "dist/src/kicad");
+      const board = require(path.join(src, "scan")).loadKicadBoardFile(path.resolve(files.pop()));
+      require(path.join(src, "flip")).flipKicadBoardYToHq(board);
+      expected = sourceGroups(board, require(path.join(src, "layers")));
+    }
     const [a, b] = files.map(file => {
       const project = loadProject(path.resolve(file));
-      return { ...inspectCopper(project), ...inspectViaLayers(project) };
+      return { ...inspectCopper(project, expected), ...inspectViaLayers(project) };
     });
     console.log(JSON.stringify({ lite: a, v5: b }, null, 2));
     if (a.viaLayersSha256 !== b.viaLayersSha256 ||
@@ -200,4 +278,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { inspectCopper, inspectViaLayers };
+module.exports = { inspectCopper, inspectViaLayers, sourceGroups };

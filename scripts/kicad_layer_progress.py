@@ -133,6 +133,12 @@ def format_batch(title, info, link, timestamp, direct):
     for x in info["categories"]:
         rows.append("| {title} | {before}/{layers} | {lite}/{layers} | {v5}/{layers} | {both}/{layers} | "
                     "{gained} | {lost} | {changed} | {different} |".format(**x))
+    # A large area reduction may still leave a failing layer. Sum integer pixels separately per route.
+    copper = next((x for x in info["categories"] if x["title"] == "铜层"), None)
+    if copper:
+        areas = [f"{tag} {copper[tag + 'BeforePixels'] / 10000:.4f} → {copper[tag + 'Pixels'] / 10000:.4f}"
+                 for tag in ROUTES]
+        rows += ["", f"铜层显著差合计（{base} → 本次，mm²） " + "，".join(areas) + "。"]
     detail = [x for x in info["changes"] if direct or x["lost"]]
     if detail:
         label = "直导显著差变化" if direct else "相对同板直导的回退"
@@ -143,6 +149,20 @@ def format_batch(title, info, link, timestamp, direct):
                      for a, b in zip(x["beforePixels"], x["afterPixels"])]
             rows.append(f"| {x['seq']} | {x['layer']} | {cells[0]} | {cells[1]} |")
     return rows
+
+
+def remaining_copper(paired, verified):
+    """Rank each unverified board once by the largest measured failing copper area."""
+    worst = {}
+    for (seq, layer), pair in paired.items():
+        if seq in verified or not layer.endswith(".Cu") or all(pair[k][0] for k in ROUTES):
+            continue
+        pixels = [round(pair[k][1] * 10000) for k in ROUTES]
+        # Use the same physical layer for both values, even if their peaks differ.
+        key = (-max(pixels), layer)
+        if seq not in worst or key < worst[seq][0]:
+            worst[seq] = key, dict(seq=seq, layer=layer, litePixels=pixels[0], v5Pixels=pixels[1])
+    return [row for _, row in sorted(worst.values(), key=lambda x: (x[0][0], x[1]["seq"]))]
 
 
 def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
@@ -180,4 +200,17 @@ def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
         summary[name] = info
         lines += format_batch(title, info, "_dual_work/" + file, data["updated"], False)
     write(results / "layer-batches.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+    if "project" in summary and "standalone" in summary:
+        verified = set(summary["project"]["boards"]) | set(summary["standalone"]["boards"])
+        queue = remaining_copper(paired, verified)
+        write(results / "remaining-copper.json", json.dumps(queue, indent=2) + "\n")
+        lines += ["", "### 尚未复验的原板铜差", "",
+                  f"工程规则和独立板合计已复验 {len(verified)}/{len(sources)} 板。"
+                  f"剩余原板中有 [{len(queue)} 板铜层未达标](./_dual_work/timed-final/remaining-copper.json)。"
+                  "按两路中最大的单层显著差降序排列，每板只列一次。明细以像素计，每像素 0.0001 mm²。"]
+        if queue:
+            lines += ["", "| 原板 | 层 | Lite mm² | V5 mm² |", "|---|---|---:|---:|"]
+            for row in queue[:5]:
+                lines.append(f"| {row['seq']} | {row['layer']} | {row['litePixels']/10000:.4f} | "
+                             f"{row['v5Pixels']/10000:.4f} |")
     return lines

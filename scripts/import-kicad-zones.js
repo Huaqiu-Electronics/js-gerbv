@@ -28,17 +28,23 @@ execFileSync(cli, ["convert", board, v5, "--refill-zones", ...options], {
   stdio: "inherit", env: { ...process.env, DYLD_LIBRARY_PATH: "" },
 });
 
-// 两路都重新打开 HQPCBX。先检查正式铜区表、岛与网络关联，再从持久化结果导出。
-const projects = [lite, v5].map(file => loadProject(file));
-const [a, b] = projects.map(p => ({ ...inspectCopper(p), ...inspectViaLayers(p) }));
-for (const field of ["sha256", "baseActualSha256", "netGeometrySha256", "teardropSha256", "viaLayersSha256"]) {
-  if (a[field] !== b[field]) throw new Error("两路铜区不一致 " + field);
-}
-console.log("Copper", a);
-for (const [index, name] of ["lite", "v5"].entries()) {
+// 逐路重开正式表。高密度丝印板的两份工程不必同时常驻内存。
+// 临时目录只在二次核验和全部层导出成功后由调用方发布。
+function exportRoute(name, filePath, expected) {
+  const project = loadProject(filePath);
+  const audit = { ...inspectCopper(project), ...inspectViaLayers(project) };
+  if (expected) {
+    for (const field of ["sha256", "baseActualSha256", "netGeometrySha256", "teardropSha256", "viaLayersSha256"]) {
+      if (audit[field] !== expected[field]) throw new Error("两路铜区不一致 " + field);
+    }
+  }
   const folder = path.join(output, name);
   fs.mkdirSync(folder);
-  for (const file of projectToGerberFiles(projects[index]).files) {
+  for (const file of projectToGerberFiles(project).files) {
     fs.writeFileSync(path.join(folder, file.name), file.data);
   }
+  return audit;
 }
+const copper = exportRoute("lite", lite);
+exportRoute("v5", v5, copper);
+console.log("Copper", copper);

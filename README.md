@@ -187,6 +187,16 @@ Lite 的制造导入入口为 `convertKicadForGerber`。核验时应重新打开
 
 ### 用工程规则计算铜区、丝印、阻焊和锡膏区并分别导入
 
+两路在导入时逐面解析过孔盖油。过孔上的扁平 `(tenting front)` 只指定正面，背面沿用板级设置。嵌套写法中 `yes` 盖油、`no` 开窗、`none` 继承。导出直接读取正式过孔表的正背面状态。
+
+启用最小阻焊桥宽时，普通自定义焊盘的实心直边多边形若有正线宽，两路先按半线宽和外侧误差计算该原语的描边，再对整盘并集施加有符号阻焊余量和外侧误差。零线宽原语不增加描边。铜与锡膏沿用各自的轮廓。可在设置 `KICAD100_LITE_ROOT` 和 `HQPCB_CLI` 后运行 `node --test scripts/kicad-zone-isolation.test.js`，复查正式表轮廓和实际开窗坐标。
+
+旧版铜区同时声明 `net` 和 `net_name` 时，两路在导入阶段按显式名称查板级网络表。名称为空表示无网，新名称单独登记，缺少 `net_name` 时才沿用网号。BASE、各层 ACTUAL 及其所有岛使用同一网络身份。旧版条件铜环按该身份检查同层实际铜与孔的接触，热桥保留在实际轮廓中。
+
+同名 `.kicad_pro` 的 `text_variables` 提供后备文本值。板属性即使为空也优先，封装局部字段仍在所属实例下展开。没有工程文件时保留未知占位符。仅凭板内字符串 `"board"` 不能把 `.kicad_pcb` 识别为工程。
+
+正式轮廓只有在四条非零直边按顺序闭合、水平和垂直交替时才允许用轴对齐矩形替代。端点相差 1 DBU 的斜边和断口都保留原始段序。可在 Lite 运行 `node --import tsx --test tests/kicadExactRect.test.ts` 验证。
+
 显式重铺时，临时副本还会刷新启用了 `remove_unused_layers` 的通孔焊盘及过孔的 `zone_layer_connections`。按对象类型和 KiCad 标识匹配，逐层读取重铺后的 `GetZoneLayerOverride`，只记录 `ZLO_FORCE_FLASHED`。空列表清除旧连接。端层保留、同网走线接触仍由各自规则处理。标识重复或重铺对象无法匹配时导入报错。原板直导保留原始连接信息。
 
 旧版过孔省略钻径时，显式重铺入口在载入工程后读取 KiCad 的 `GetDrillValue()`。同一网络的普通过孔和微孔分别取其生效的网络类钻径，保留单孔显式指定的正钻径。重开 HQPCBX 后比较两端的正式钻孔、网络、层跨度和逐层铜环。
@@ -248,6 +258,8 @@ python3 scripts/prepare-kicad-gerber-source.py Board.kicad_pcb /tmp/board-prepar
 
 [千板报告的原板逐层进度](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000.md#原板逐层进度)按参考层名和原板编号核对 Lite、V5。首表展示直导全量及相对固定快照的新增、回退。后续分表分别列出已登记的直导复跑、同提交工程复验和独立板复验。比较基准为各板同目录 Gerber，工程分表的前后值使用同一组原板当前直导成绩。每批完整计入，包括回退和未变化的层。
 
+分表下的铜层显著差合计按每路整像素分别累计，1 像素为 0.0001 mm²。直导复跑对照登记前的成绩，工程和独立板复验对照同板当前直导。切换输入的诊断结果不替换正式成绩。即使整板通过数不变，也能看到新增达标层、回退层和未跨线的面积变化。
+
 生成器使用 `scripts/kicad_layer_progress.py`，样板工作目录 `_dual_work/` 下的同名文件随生成器部署。直导批次完成全层复测并写入 `timed-final` 后，使用 `python3 _dual_work/run_timed_batch.py --run timed-final --publish-only --direct-replay 批次记录.json` 登记原板、两路、每层前后值和参考哈希。记录结构见[本轮五板直导](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/kicad-max-class-direct-20261222.json)。日常仅发布时省略 `--direct-replay`，登记结果与主表一致才重用。判定未变的面积变动也按整数像素统计，可查 `timed-final/layer-batches.json`。执行 `python3 -m unittest scripts.test_kicad_layer_progress` 检查统计逻辑。
 
 V5 写入的 `|/` 可表示网名中的竖线，也可表示列分隔符后跟斜线。Lite 的 HQPCBX 表读取器按正式网络类的成员 ID、类名和表头列位置核验。有类表时要求成员唯一，无类表时要求两列间距均精确引用正式规则。只有拆分唯一才重绑定，缺引用或仍有歧义时保留原解析，由双路过孔及网络核验暴露差异。
@@ -269,12 +281,30 @@ PYTHONPATH=../gerber_compare ../gerber_compare/.venv/bin/python \
 
 ```bash
 node scripts/check-kicad-copper.js Board.lite.hqpcbx Board.v5.hqpcbx
+node scripts/check-kicad-copper.js Board.lite.hqpcbx Board.v5.hqpcbx Board.kicad_pcb
 node --test scripts/check-kicad-copper.test.js
 ```
 
-脚本检查铜区旁路字段、每区 ACTUAL 数量和逐段闭合情况。按层、铜区、岛及轮廓类型比较有向段，允许数据库 ID 和岛的存储顺序不同。区域摘要一致只说明两路实际铜形记录一致，Gerber 验收仍须分别执行。
+原板直导可以在最后传入原始 `.kicad_pcb`。此时脚本用 Lite 的扫描器读板并翻转 Y 坐标，按源区与铜层建立预期的分岛清单。它对照两份回读工程的 ACTUAL，逐项核对网络名、泪滴标记、岛的重数和有向边，包括孔的往返切口与热桥。相同层、相同网络下的两个区仍分别比较。旧式描边填充按扫描后的成面结果检查。通过后两路都返回 `sourceGroupsSha256`。这一步验证从扫描到持久化的过程，不能独立验证 Lite 扫描器本身，也不适用于拿原板检查重铺后的工程。
+
+脚本拒绝含 `symbol_pin_def.raw_pin_obj` 的制造工程。即使焊盘表和铜区表都干净，旧引脚仍可能保留源对象。脚本检查铜区、焊盘、走线、面、图形路径及线图元的旁路字段，核对每区 ACTUAL 数量和逐段闭合情况。按层、铜区、岛及轮廓类型比较有向段，允许数据库 ID 和岛的存储顺序不同。未归属的几何、区域、轮廓或段都会导致核验失败。区域摘要一致只说明两路实际铜形记录一致，Gerber 验收仍须分别执行。
+
+自定义焊盘的圆环先按整数纳米计算内半径。内半径为正时，内孔用外切多边形，外缘用内接多边形，外半径等于内半径加完整线宽。将内孔反向，与锚盘、外缘和其他笔画一次按非零绕数求并，再按实际孔数写入往返段。内半径非正时按实心圆处理。多行文字的开头空行参与整段定位，空行不单独写标签，末尾仅移除一个存储换行符。
 
 `netGeometrySha256` 将每个铜区的层、BASE、ACTUAL 和泪滴标记与 `constraint_net` 中的网络名配对。无网区单独表示，非零网络 ID 必须能解析。这样可发现同一组填充岛被移到另一网络的情况。两路网络序号允许不同。
+
+板级文本框的 `angle` 只旋转文字，`start`、`end` 已在板坐标中。两路在导入时按文字方向计算锚点和排版宽度，核验字形时依照 KiCad 分行规则保留空行，仅去掉一个终止换行。匹配的轮廓进入正式面和有向段。文字或角度不符时按标签重绘。参见[铜层文本框复测及未对齐项](Test.md#2026-12-22-旋转文本框与实际铜岛直导复测)。
+
+### 核对带切口的自定义焊盘
+
+已有分板报告和两路出图后，可用以下命令复核 [12 板圆环记录](Test.md#圆环焊盘逐层核验)。
+
+```bash
+python3 scripts/kicad_bridged_pads.py ../PCB_V5/temp-samples/PCB_Gerber_1000 \
+  0219 0230 0378 0402 0574 0594 0794 0833 0953 0955 0969 0991
+```
+
+命令只读分板结果、同目录 Gerber 和两路输出。它检查毫米制、六位小数的 FreePoly 宏，按同一条边的正向和反向记录识别往返切口。对每个铜层分别比较闪绘中心、旋转角、闭环顶点和重数，允许换起点、整体反向和去除连续重复点。缺失或多出闪绘时返回非零。此项只能验证带切口的闪绘，整层仍按显著差面积判定。
 
 ### KiCad 旋转长圆光圈
 

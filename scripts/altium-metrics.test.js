@@ -42,12 +42,12 @@ test("AD device text uses the hinted left edge and the font's design advances", 
       { type: "L", x: 321, y: -800 }, { type: "L", x: 321, y: 0 }, { type: "Z" },
     ] } }));
   const { addText } = require("../lib/add-text.js");
-  function starts(text) {
+  function starts(text, style = {}) {
     const xs = [];
     addText({ __drawContour(points) {
       xs.push(Math.round(Math.min(...points.map(p => p.x)) / 0.00254));
     } }, 0, 0, text, { layout: "altium", fontFile, height: 2.54, align: "left",
-      altiumDeviceEm: 1000, ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype" });
+      altiumDeviceEm: 1000, ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype", ...style });
     return xs;
   }
   assert.deepEqual(starts("HHH"), [0, 500, 1000]);
@@ -83,6 +83,13 @@ test("AD device text uses the hinted left edge and the font's design advances", 
   }
   assert.equal(probe.mock.callCount(), 1);
 
+  // A simulated weight changes the outline size but retains the original
+  // hmtx pen steps, including the space. A real bold face is never dilated.
+  assert.deepEqual(starts("HH H", { bold: true }), [0, 501, 1253]);
+  assert.deepEqual(probe.mock.calls.at(-1).arguments[1].slice(1), ["980", "40", "1", "1280"]);
+  assert.deepEqual(starts("HH H", { bold: true, faceAlreadyBold: true }), [0, 500, 1250]);
+  assert.equal(probe.mock.callCount(), 2);
+
   // A 1001-unit cell at 1400 device pixels realizes 1398.601… pixels per em.
   // The outline probe and the hmtx advance must use the same integer em.
   font.tables.os2.usWinDescent = 201;
@@ -97,4 +104,35 @@ test("AD device text uses the hinted left edge and the font's design advances", 
   });
   assert.equal(probe.mock.calls.at(-1).arguments[1][1], "1399");
   assert.deepEqual(xs, [0, 700, 1400]);
+
+  // Change only post.isFixedPitch. The outline still uses a 1399 px em,
+  // but the fixed cell is round(500 * 1400 / 1001) = 699 px.
+  const fixed = path.join(dir, "fixed.otf");
+  const bytes = fs.readFileSync(offGrid);
+  const records = Array.from({ length: bytes.readUInt16BE(4) }, (_, i) => 12 + 16 * i);
+  const post = records.find(i => bytes.toString("ascii", i, i + 4) === "post");
+  assert.ok(post);
+  bytes.writeUInt32BE(1, bytes.readUInt32BE(post + 8) + 12);
+  fs.writeFileSync(fixed, bytes);
+  xs.length = 0;
+  addText({ __drawContour(points) {
+    xs.push(Math.round(Math.min(...points.map(p => p.x)) / 0.00254));
+  } }, 0, 0, "HHH", {
+    layout: "altium", fontFile: fixed, height: 3.556, align: "left",
+    altiumDeviceEm: 1400, ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype",
+  });
+  assert.equal(probe.mock.calls.at(-1).arguments[1][1], "1399");
+  assert.deepEqual(xs, [0, 699, 1398]);
+
+  // Toggle only the head flag that permits instructions to adjust widths.
+  // The mock's hinted pen is 498 px, independent of its outline bounds.
+  const instructed = path.join(dir, "instructed.otf");
+  const original = fs.readFileSync(fontFile);
+  const head = records.find(i => original.toString("ascii", i, i + 4) === "head");
+  assert.ok(head);
+  const flags = original.readUInt32BE(head + 8) + 16;
+  original.writeUInt16BE(original.readUInt16BE(flags) | 0x10, flags);
+  fs.writeFileSync(instructed, original);
+  assert.deepEqual(starts("HHH", { fontFile: instructed, bold: true }), [0, 499, 998]);
+  assert.deepEqual(starts("HHH", { fontFile: instructed }), [0, 500, 1000]);
 });

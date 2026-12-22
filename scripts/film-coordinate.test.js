@@ -48,6 +48,36 @@ test("film XY preserves signed MOIN words on both sides of metric half steps", (
   assert.match(gerber, /C,0\.1800098\*/);
 });
 
+test("a line and arc share one MOIN vertex at the precision of the relative centre", () => {
+  const image = createImage({ inchApertureQuantize: true });
+  image.addLine(0, 0, 3.470834, 63.558217, 0.1524);
+  image.addArc(-0.007137, 56.465013, 3.470834, 63.558217, 3.470834, 49.371809, 0.1524, true);
+  const gerber = image.exportRs274x().toString();
+  assert.match(gerber, /G01X003470834Y063558217D01\*\nG75\*\nG02X003470834Y049371809I-003477971J-007093204D01\*/);
+});
+
+test("axis-aligned strokes stay axial when only one end meets an arc", () => {
+  const image = createImage({ inchApertureQuantize: true });
+  image.addLine(-1.007135, 4, -1.007135, 0, 0.1524);
+  image.addArc(0, 0, -1.007135, 0, 0, 1.007135, 0.1524, true);
+  image.addLine(0, 1.007135, 4, 1.007135, 0.1524);
+  const gerber = image.exportRs274x().toString();
+  assert.equal(gerber.match(/X-001007135Y/g)?.length, 2);
+  assert.equal(gerber.match(/Y001007135[ID]/g)?.length, 2);
+});
+
+test("NC symbols share apertures only for the same glyph and dimensions", () => {
+  const image = createImage({ inchApertureQuantize: true });
+  for (const [i, letter] of ["A", "A", "B"].entries()) {
+    assert.ok(image.addFlashDrillSymbol(i, 1, 0.762, 0.1524, letter, 0.0000254));
+  }
+  assert.equal(image.addFlashDrillSymbol(1, 1, 0, 0.1524, "C", 0.0000254), false);
+  const text = image.exportRs274x().toString();
+  assert.equal(text.match(/%AMDrill/g).length, 2);
+  assert.equal(text.match(/D03\*/g).length, 3);
+  assert.match(text, /1,1,0\.1524000,0\.3810000,0\.0000000\*/);
+});
+
 test("ordinary metric coordinates retain all six digits", () => {
   const image = createImage();
   image.addLine(1.234567, -2.345678, 3.456789, -4.567891, 0.18);

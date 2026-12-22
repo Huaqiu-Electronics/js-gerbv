@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from scripts.kicad_layer_progress import batch_progress, compare_batch
+from scripts.kicad_layer_progress import batch_progress, compare_batch, format_batch, remaining_copper
 
 
 def result(copper, silk):
@@ -23,6 +23,16 @@ class LayerProgress(unittest.TestCase):
                           result={k: result(0, 1) for k in ("lite", "v5")})
         self.batch = dict(dpi=2540, minimumConnectedPixels=4, limitsMm2Exclusive={"silk": 1, "other": .05},
                           boards=[self.board])
+
+    def test_queue_excludes_verified_boards_and_pairs_the_same_copper_layer(self):
+        def pair(a, b):
+            return {"lite": (a < .05, a), "v5": (b < .05, b)}
+        measured = {("0001", "F.Cu"): pair(8, 2), ("0001", "B.Cu"): pair(.02, 9),
+                    ("0002", "F Silk"): pair(10, 11), ("0002", "F.Cu"): pair(.04, .04),
+                    ("0003", "F.Cu"): pair(20, 20), ("0004", "In1.Cu"): pair(.05, 0)}
+        rows = remaining_copper(measured, {"0003"})
+        self.assertEqual([x["seq"] for x in rows], ["0001", "0004"])
+        self.assertEqual(rows[0], dict(seq="0001", layer="B.Cu", litePixels=200, v5Pixels=90000))
 
     def test_paired_gains_and_losses_do_not_cancel_or_change_direct(self):
         self.board["result"]["v5"]["layers"].reverse()
@@ -49,6 +59,13 @@ class LayerProgress(unittest.TestCase):
         self.board["result"]["v5"]["layers"].pop(0)
         with self.assertRaises(ValueError):
             compare_batch(self.batch, self.manifest, self.paired)
+
+    def test_copper_areas_are_separate_by_route_and_exclude_silk(self):
+        self.board["result"]["lite"] = result(0.0812, .8)
+        self.board["result"]["v5"] = result(0.0901, .7)
+        info = compare_batch(self.batch, self.manifest, self.paired)
+        rows = format_batch("复验", info, "data.json", "today", False)
+        self.assertIn("lite 0.0500 → 0.0812，v5 0.0500 → 0.0901", "\n".join(rows))
 
     def test_unchanged_rerun_survives_publish_only_and_stale_record_is_flagged(self):
         self.board["original"] = {k: result(.05, .5) for k in ("lite", "v5")}

@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { inspectCopper, inspectViaLayers } = require("./check-kicad-copper");
+const { inspectCopper, inspectViaLayers, sourceGroups } = require("./check-kicad-copper");
 
 test("同一位置的过孔仍按网络、跨度、钻径和实际分层铜环核对", () => {
   const stack = "9007199254740993";
@@ -35,7 +35,8 @@ test("同一位置的过孔仍按网络、跨度、钻径和实际分层铜环�
 
 function fixture() {
   const tables = {
-    pad_geometry: [{ id: "pad" }],
+    trace_segment: [], area_figure: [], graphic_path: [], line_figure: [],
+    pad_geometry: [{ id: "pad" }], symbol_pin_def: [],
     constraint_net: [{ id: "15", netname: "GND" }, { id: "16", netname: "3V3" }],
     copper_pour: [{ id: "p", layer_id: "0" }],
     copper_pour_geometry: [
@@ -62,6 +63,28 @@ function fixture() {
   tables.copper_pour_segment.push(...edges);
   return { ...tables, rows: key => tables[key] };
 }
+
+test("原板直导按区核验两个岛，能查出两路都漏掉或合并的岛", () => {
+  const p = fixture();
+  p.copper_pour[0].net_id = "15";
+  const fill = x => ({
+    layer: "F.Cu",
+    pts: [[x, 0], [x + 1, 0], [x + 1, 2], [x, 2], [x, 0]].map(([xMm,yMm]) => ({xMm,yMm})),
+  });
+  const zone = { layers: ["F.Cu"], netId: 7, fills: [fill(10), fill(0)] };
+  const expected = zones => sourceGroups({ nets: [{ id: 7, name: "GND" }], copperCount: 2, zones },
+    { dbu: x => x, mapKicadLayer: name => ["F.Cu","B.Cu"].indexOf(name) });
+  const check = zones => inspectCopper(p, expected(zones));
+  assert.ok(check([zone]).sourceGroupsSha256);
+  assert.throws(() => check([{ ...zone, fills: [fill(10)] }]), /铜岛分组/);
+  assert.throws(() => check(zone.fills.map(f => ({ ...zone, fills: [f] }))), /铜岛分组/);
+  assert.throws(() => check([{ ...zone, netName: "3V3" }]), /铜岛分组/);
+  assert.throws(() => check([{ ...zone, isTeardrop: true }]), /铜岛分组/);
+  zone.fills[0].pts[1].xMm++;
+  assert.throws(() => check([zone]), /铜岛分组/);
+  zone.fills[0].layer = "B.Cu";
+  assert.throws(() => check([zone]), /目标铜层/);
+});
 
 test("两路网络序号可不同，但铜区和填充岛必须属于同名网络", () => {
   const p = fixture();
@@ -96,6 +119,14 @@ test("岛和行可重排，层、孔和分组不能丢失", () => {
   assert.throws(() => inspectCopper(p), /共用 ACTUAL/);
 });
 
+test("正式焊盘及铜区完整时也拒绝引脚保留的源对象", () => {
+  const p = fixture();
+  p.symbol_pin_def.push({ raw_pin_obj: "" });
+  inspectCopper(p);
+  p.symbol_pin_def[0].raw_pin_obj = "{}";
+  assert.throws(() => inspectCopper(p), /symbol_pin_def\.raw_pin_obj/);
+});
+
 test("没有铜区时也拒绝焊盘几何旁路字段", () => {
   for (const key of ["raw_geom_json", "fill_options_json"]) {
     const p = fixture();
@@ -103,6 +134,28 @@ test("没有铜区时也拒绝焊盘几何旁路字段", () => {
     p.pad_geometry[0][key] = "{}";
     assert.throws(() => inspectCopper(p), /焊盘含旁路字段/);
   }
+});
+
+test("走线及图形也不能借助几何或填充选项快照出铜", () => {
+  for (const table of ["trace_segment", "area_figure", "graphic_path", "line_figure"]) {
+    for (const key of ["raw_geom_json", "fill_options_json"]) {
+      const p = fixture();
+      p[table].push({ [key]: "{}" });
+      assert.throws(() => inspectCopper(p), new RegExp(table + "含旁路字段"));
+    }
+  }
+});
+
+test("遗漏父对象的岛、孔、段不能从两路摘要中同时消失", () => {
+  for (const [table, parent] of [["geometry", "pour_id"], ["region", "geometry_id"],
+    ["contour", "region_id"], ["segment", "contour_id"]]) {
+    const p = fixture();
+    p["copper_pour_" + table].push({ [parent]: "orphan" });
+    assert.throws(() => inspectCopper(p), /未归属/);
+  }
+  const p = fixture();
+  p.copper_pour_geometry[1].geom_role = "other";
+  assert.throws(() => inspectCopper(p), /未知几何角色/);
 });
 
 test("拒绝铜区旁路数据、断边和零长边", () => {
@@ -147,6 +200,8 @@ test("泪滴独立核验 BASE，多岛不改变 ACTUAL，起边可旋转但 1 nm
   assert.equal(inspectCopper(p).sha256, first.sha256);
   assert.notEqual(inspectCopper(p).teardropSha256, first.teardropSha256);
   p.copper_pour_region.splice(0, 2);
+  p.copper_pour_contour.splice(0, 2);
+  p.copper_pour_segment.splice(0, 8);
   assert.equal(inspectCopper(p).actual, 0);
   assert.equal(inspectCopper(p).teardrops, 1);
   p.copper_pour[0].is_teardrop = "0";

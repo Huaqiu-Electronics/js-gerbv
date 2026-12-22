@@ -541,6 +541,9 @@ function wrapImage(native, handle, layerOpts) {
       }
       return img;
     },
+    addFlashDrillSymbol(x, y, diameter, stroke, letter, grid) {
+      return native.addFlashDrillSymbol(handle, x, y, diameter, stroke, letter, grid);
+    },
     addFlashFreePoly(x, y, pts, rotationDeg, clear) {
       if (typeof native.addFlashFreePoly === "function") {
         native.addFlashFreePoly(handle, x, y, pts, rotationDeg || 0, clear);
