@@ -153,20 +153,20 @@ node --test scripts/altium-device-outline.test.js scripts/altium-metrics.test.js
 
 正式导出保留闭合板框。下列命令只用于诊断样例 Gerber 中的初始省轴和弧后顶点问题，默认关闭。复现文件带有 `COMPARISON ONLY` 标记，可能含初始坐标未定义或两端半径不同的圆弧，**不可用于生产**。
 
-在 js-gerbv 根目录执行。样例目录应有两种 PcbDoc、四路正式导出和逐层报告。脚本默认使用相邻 PCB_V5 的 Lite 构建和 gerber_compare 环境。可用 `AD100_LITE_ROOT` 指定 Lite 构建根目录。
+在 js-gerbv 根目录执行。样例目录应有两种 PcbDoc、当前版本的四路正式导出和逐层报告。V5 ASCII 旧版曾因 AU 到毫米的乘除顺序在半纳米处跨格，需先重新导入出片。脚本默认使用相邻 PCB_V5 的 Lite 构建和 gerber_compare 环境。可用 `AD100_LITE_ROOT` 指定 Lite 构建根目录。
 
 ```sh
 root=../PCB_V5/temp-samples/Altium_400plus_2
 work=$(mktemp -d)
 node scripts/ad-profile-trace.js "$root" > "$work/trace.jsonl"
-node scripts/ad-profile-replay.js --comparison-only "$work/isolated" "$root" AD024 AD048 AD038
+node scripts/ad-profile-replay.js --comparison-only "$work/isolated" "$root" AD013 AD024 AD032 AD048
 ../gerber_compare/.venv/bin/python scripts/compare-ad-profile-replay.py "$root" "$work/isolated"
 node --test scripts/ad-profile-replay.test.js
 ```
 
-第一步独立检查两种输入的外框顶点、指令字段及坐标。不计 G36/G37 内的挖槽。每行记录一块板，`different` 为不同指令数，`maxDelta` 以 0.00001 mm 计，`uncheckedDirection` 为未能从轴向入口确认旋向的弧数。
+第一步独立检查两种输入的外框顶点、指令字段及坐标，不计 G36/G37 内的挖槽。坐标按导入器的线段绘图规则转换，保留半格处理和单精度毫米量化。每行记录一块板，`different` 为不同指令数，`maxDelta` 以 0.00001 mm 计，`uncheckedDirection` 为入口量化区间无法唯一确定旋向的弧数。两项计数都为零才表示完整核验。
 
-复现步骤逐通路核对正式 X36 单外框，只接受能用整数坐标精确验证的直线和轴向起止弧。任一通路不符即停止。输出目录必须为新目录。生成时不读取参考 Gerber，后续比较器独立读取样例、核对文件哈希，在 2540 DPI 下直接比较已扣除图纸原点的 X45 指令。结果写入独立的 `comparison.json`，不计入正式通过率。
+复现步骤逐通路核对正式 X36 单外框。非轴向弧还要逐笔验证扫描器从源文件还原的端点、圆心、IJ 和旋向。独立直线挖槽须与源轮廓逐点相等、闭合且能无损表示为 X45。任一通路不符即停止。输出目录必须为新目录。生成时不读取参考 Gerber，后续比较器独立读取样例、核对文件哈希，在 2540 DPI 下直接比较已扣除图纸原点的 X45 指令。结果写入独立的 `comparison.json`，不计入正式通过率。
 
 ## KiCad 铜层对比
 

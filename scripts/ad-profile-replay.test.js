@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
-const { board, nativeProfile, check } = require("./ad-profile-trace.js");
+const { board, nativeProfile, check, arcMode, trackTicks } = require("./ad-profile-trace.js");
 const { replay } = require("./ad-profile-replay.js");
 
 function plot(lines) {
@@ -89,4 +89,50 @@ test("a clockwise quarter circle does not accept a reversed or unqualified comma
   assert.equal(check(clockwise, native).uncheckedDirection, 0);
   assert.throws(() => replay(clockwise, official.replace("G02", "G03")), /圆弧/);
   assert.throws(() => replay(clockwise, official.replace("G75*", "")), /G75/);
+});
+
+test("X45 preserves the track half-step conversion and single precision plot grid", () => {
+  for (const sign of [-1, 1]) {
+    assert.equal(trackTicks(sign * 750), sign * 191);
+    assert.equal(trackTicks(sign * 1250), sign * 317);
+    assert.equal(trackTicks(sign * 59999999), sign * 15239999);
+    assert.equal(trackTicks(sign * 89999999), sign * 22860001);
+  }
+});
+
+test("arc entry must identify exactly one angle within the source AU intervals", () => {
+  const p = { i: -300, j: -400, r: 500, sa: Math.atan2(4, 3) * 180 / Math.PI, ea: 180 };
+  assert.equal(arcMode(p), 3);
+  assert.equal(arcMode({ ...p, sa: p.ea, ea: p.sa }), 2);
+  assert.equal(arcMode({ ...p, ea: p.sa }), null);
+  assert.equal(arcMode({ ...p, i: -200 }), null);
+  assert.equal(arcMode({ ...p, ea: p.sa + 0.001 }), null);
+});
+
+test("non-cardinal entry verifies the formal centre and each contour endpoint", () => {
+  const source = { ox: 0, oy: 0, vertices: [
+    { x: 300, y: 400, i: -300, j: -400, r: 500, sa: Math.atan2(4, 3) * 180 / Math.PI, ea: 180 },
+    { x: -500, y: 0 }, { x: 300, y: 400 },
+  ] };
+  const points = [{ xMm: 0.000762, yMm: 0.001016 },
+    { xMm: -0.00127, yMm: 0, isArc: true, cxMm: 0, cyMm: 0, clockwise: false }];
+  const official = plot(["G01X762Y1016D02*", "G75*", "G03X-1270Y0I-762J-1016D01*", "G01X762Y1016D01*"]);
+  assert.equal(check(source, nativeProfile(replay(source, official, { points }))).different, 0);
+  for (const [from, to] of [["I-762", "I-761"], ["G03", "G02"], ["X-1270", "X-1269"]]) {
+    assert.throws(() => replay(source, official.replace(from, to), { points }), /不符/);
+  }
+});
+
+test("a separate cutout requires the complete source ring and a matching dark region", () => {
+  const points = rect.vertices.map(p => ({ xMm: p.x * 0.00000254, yMm: p.y * 0.00000254 }));
+  const ring = [[6000, 4000], [7000, 5000], [6000, 5000], [6000, 4000]];
+  const geometry = { points, slots: [ring.map(([x, y]) => ({ x, y }))] };
+  const slot = ["%LPD*%", "G36*", ...ring.map(([x, y], i) =>
+    "G01X" + x + "Y" + y + (i ? "D01*" : "D02*")), "G37*", "M02*"];
+  const official = lines.replace("M02*", slot.join("\n"));
+  assert.match(replay(rect, official, geometry), /G36\*\nX-670Y146D02\*/);
+  assert.throws(() => replay(rect, lines, geometry));
+  assert.throws(() => replay(rect, official.replace("X7000", "X7001"), geometry));
+  assert.throws(() => replay(rect, official.replace("LPD", "LPC"), geometry));
+  assert.throws(() => replay(rect, official));
 });

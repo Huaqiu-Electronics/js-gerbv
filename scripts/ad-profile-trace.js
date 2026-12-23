@@ -38,7 +38,7 @@ function board(text) {
   return { ox: au("ORIGINX"), oy: au("ORIGINY"), vertices };
 }
 
-// 仅在源角度和入口向量精确指定同一轴向时确认旋向，其他弧单列为未核旋向。
+// 轴向端点可直接用整数 AU 验证。
 function cardinalMode(p) {
   const dirs = [[p.r, 0], [0, p.r], [-p.r, 0], [0, -p.r]];
   const atEntry = angle => {
@@ -48,16 +48,37 @@ function cardinalMode(p) {
   return atEntry(p.sa) === atEntry(p.ea) ? null : atEntry(p.sa) ? 3 : 2;
 }
 
+// 顶点、圆心、半径各写入整数 AU。按各字段小于一格的量化区间
+// 反推极角端点，两端同时相容或同时不相容时不推断旋向。
+function arcMode(p) {
+  const atEntry = angle => {
+    const t = angle * Math.PI / 180;
+    const fits = (delta, component) =>
+      Math.abs(delta + p.r * component) < 2 + Math.abs(component);
+    return fits(p.i, Math.cos(t)) && fits(p.j, Math.sin(t));
+  };
+  const sa = atEntry(p.sa), ea = atEntry(p.ea);
+  return sa === ea ? null : sa ? 3 : 2;
+}
+
+// 与导入侧 auToMmTrack 相同。半格先从双精度毫米直接格式化，
+// 其余值用有理数取 X45，随后单精度毫米再输出到五位小数。
+function trackTicks(au) {
+  const magnitude = Math.abs(au);
+  const mm = magnitude % 500 === 250
+    ? Number((magnitude * 0.0254 / 10000).toFixed(5))
+    : Math.floor((magnitude * 127 + 250) / 500) / 100000;
+  return Math.sign(au) * Math.round(Math.fround(mm) * 100000);
+}
+
 function trace({ ox, oy, vertices }) {
-  // 1 AU = 127/500 个 X45 单位。取最近整数，半格向远离零方向舍入。
-  const q = v => Math.sign(v) * Math.floor((Math.abs(v) * 127 + 250) / 500);
   const moves = [];
   let x = 0, y = 0;
   function push(v, op, index, arc) {
-    const m = { index, op, mode: arc ? cardinalMode(arc) : 1 };
-    if (arc || v.x !== x) m.x = q(v.x - ox);
-    if (arc || v.y !== y) m.y = q(v.y - oy);
-    if (arc) { m.i = q(arc.i); m.j = q(arc.j); }
+    const m = { index, op, mode: arc ? arcMode(arc) : 1 };
+    if (arc || v.x !== x) m.x = trackTicks(v.x - ox);
+    if (arc || v.y !== y) m.y = trackTicks(v.y - oy);
+    if (arc) { m.i = trackTicks(arc.i); m.j = trackTicks(arc.j); }
     moves.push(m);
     x = v.x;
     y = v.y;
@@ -150,4 +171,4 @@ if (require.main === module) {
     console.log(JSON.stringify(inspect(path.join(root, id), AltiumCfb)));
   }
 }
-module.exports = { board, trace, nativeProfile, check, readSources, cardinalMode };
+module.exports = { board, trace, nativeProfile, check, readSources, cardinalMode, arcMode, trackTicks };
