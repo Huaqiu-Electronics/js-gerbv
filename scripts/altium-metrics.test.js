@@ -52,6 +52,23 @@ test("AD device text uses the hinted left edge and the font's design advances", 
   }
   assert.deepEqual(starts("HHH"), [0, 500, 1000]);
   assert.deepEqual(starts(" H"), [271]);
+  // The anchor is one AU from zero on each axis. With this sheet origin
+  // both relative coordinates fall exactly on an X45 half tick.
+  function plottedAnchor(origin, style = {}) {
+    const points = [];
+    addText({ __drawContour(path) { points.push(...path); } }, 0.00000254, -0.00000254, "H", {
+      layout: "altium", fontFile, height: 2.54, align: "left", valign: "bottom",
+      altiumDeviceEm: 1000, ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype",
+      altiumStrokeOriginAu: origin, ...style,
+    });
+    return ["x", "y"].map(axis => Math.round(Math.min(...points.map(p => p[axis])) * 1e6));
+  }
+  const sheet = { x: -249, y: 249 };
+  assert.deepEqual(plottedAnchor(sheet), [10, -10]);
+  assert.deepEqual(plottedAnchor({ x: 0, y: 0 }), [0, 0]);
+  assert.deepEqual(plottedAnchor({ x: -249 }), plottedAnchor(undefined));
+  const frameStyle = { boxWidth: 10, boxHeight: 5 };
+  assert.deepEqual(plottedAnchor(sheet, frameStyle), plottedAnchor(undefined, frameStyle));
   // A free label keeps the ink bounds of the whole line, including the gap.
   // A layout frame with the same font retains its normal glyph advances.
   for (const frame of [false, true]) {
@@ -164,4 +181,40 @@ test("AD device text uses the hinted left edge and the font's design advances", 
   starts("H", { ...frame, fontFile: turnedFont, angle: 90, mirrorX: true, boxOrigin: { x: pad, y: pad } });
   assert.equal(probe.mock.callCount(), count + 2);
   assert.equal(probe.mock.calls.at(-1).arguments[1][1], "1003");
+
+  // A 301 x 800 hinted H differs from the design box. Both sizes give
+  // integral ink dimensions only at D=1003 (pitches 997 and 123 AU).
+  const measuredFont = path.join(dir, "measured.otf");
+  fs.copyFileSync(fontFile, measuredFont);
+  probe.mock.mockImplementation(() => JSON.stringify({ 72: { advance: 501, commands: [null,
+    { type: "M", x: 21, y: 0 }, { type: "L", x: 21, y: -800 },
+    { type: "L", x: 322, y: -800 }, { type: "L", x: 322, y: 0 },
+    { type: "L", x: 21, y: 0 },
+  ] } }));
+  const measure = (size, pitch) => ({
+    text: "H", width: au(301 * pitch), height: au(800 * pitch), bottom: false,
+    knockout: { size, descent: 0, bold: false, italic: false },
+  });
+  const big = measure(1000000, 997), small = measure(123456, 123);
+  function knockout(group, sheet) {
+    const rings = [];
+    addText({ __drawContour(points) { rings.push(points); } }, 0, 0, "H", {
+      ...frame, boxHeight: 2 * pad + big.height, fontFile: measuredFont, height: 2.54,
+      layout: "altium", align: "left", valign: "baseline", altiumDeviceEm: 1000,
+      ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype", altiumInkGroup: group,
+      altiumStrokeOriginAu: sheet,
+    });
+    return rings.map(ring => Math.round(Math.max(...ring.map(p => p.x)) * 1e6));
+  }
+  const expectedWidth = Math.round(big.width * 1e6);
+  assert.equal(knockout([big, small])[1], expectedWidth);
+  assert.equal(knockout([small, big])[1], expectedWidth);
+  const fallback = knockout(undefined);
+  assert.notEqual(fallback[1], expectedWidth);
+  assert.deepEqual(knockout([big]), fallback);
+  assert.deepEqual(knockout([big, { ...small, width: small.width + au(1) }]), fallback);
+  assert.deepEqual(knockout([big, { ...small, height: small.height + au(123) }]), fallback);
+  // Frame and glyph are both projected, each from its own anchor.
+  const projected = knockout([big, small], { x: 0, y: 0 });
+  assert.deepEqual(projected, [big.width + pad, big.width].map(mm => Math.round(mm * 1e5) * 10));
 });

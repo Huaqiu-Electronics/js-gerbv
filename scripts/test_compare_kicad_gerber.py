@@ -10,6 +10,7 @@ import unittest
 
 
 compare = runpy.run_path(str(Path(__file__).with_name("compare-kicad-gerber.py")))
+hatch = runpy.run_path(str(Path(__file__).with_name("check-kicad-hatch.py")))
 
 
 class KiCadGerberComparison(unittest.TestCase):
@@ -20,6 +21,16 @@ class KiCadGerberComparison(unittest.TestCase):
         self.board.touch()
         self.folder = self.board.parent / "Gerber"
         self.folder.mkdir()
+
+    def test_grid_edges_keep_direction_multiplicity_and_polarity(self):
+        from collections import Counter
+        layer = self.folder / "top.gbr"
+        triangle = "G36*\nX0Y0D02*\nX1000000Y0D01*\nX0Y1000000D01*\nX0Y0D01*\nG37*\n"
+        layer.write_text("%FSLAX46Y46*%\n%MOMM*%\nG01*\n" + triangle + "%LPC*%\n" + triangle + "M02*\n")
+        points = [(0, 0), (1000000, 0), (0, 1000000)]
+        source = Counter(hatch["ring_edges"](points))
+        self.assertEqual(hatch["matched"](source + source, layer), 3)
+        self.assertEqual(hatch["matched"](Counter(hatch["ring_edges"](points[::-1])), layer), 0)
 
     def test_offset_is_a_difference(self):
         def flash(name, x):

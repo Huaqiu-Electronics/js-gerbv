@@ -1,5 +1,6 @@
 """Native integration for the independent Lite and V5 KiCad imports."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -94,6 +95,67 @@ class ManufacturingImport(unittest.TestCase):
   (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (island_removal_mode 1))
   (polygon (pts (xy 1 1) (xy 19 1) (xy 19 9) (xy 1 9)))))
 """
+
+    def test_detached_hatch_project(self):
+        # A stale solid cache cannot supply the holes of the new two-layer grid.
+        data = self.source.replace(
+            b"(fill yes (thermal_gap", b"(fill yes (mode hatch) (hatch_thickness 0.3)"
+            b" (hatch_gap 0.8) (hatch_orientation 45) (thermal_gap")
+        data = data.rstrip()[:-2] + b"""
+ (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 19 1) (xy 19 9) (xy 1 9)))))"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            board = root / "a.b.kicad_pcb"
+            board.write_bytes(data)
+            folder = root / "kicad-source"
+            folder.mkdir()
+            project = folder / "a.b.kicad_pro"
+            project.write_bytes(b'{"meta":{"version":1}}')
+            rules = project.with_suffix(".kicad_dru")
+            rules.write_bytes(b"(version 1)")
+            hashes = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in (board, project, rules)}
+            index = project.with_suffix(".sources.json")
+            index.write_text(json.dumps({"commit": "a" * 40, "sha256": hashes}))
+            cmd = [os.environ["KICAD_PYTHON"], Path(__file__).with_name("import-kicad-zones.py"), board]
+            cached = root / "cached"
+            subprocess.run([*cmd, cached, "--direct"], check=True, stdout=subprocess.DEVNULL)
+            out = root / "grid"
+            subprocess.run([*cmd, out], check=True, stdout=subprocess.DEVNULL)
+            self.assertEqual(board.read_bytes(), data)
+            audit = json.loads(subprocess.check_output([
+                "node", Path(__file__).with_name("check-kicad-copper.js"), out / "lite.hqpcbx",
+                out / "v5.hqpcbx", board, "--refill-zones"]))
+            self.assertEqual(audit["lite"]["sourceGroupsSha256"], audit["v5"]["sourceGroupsSha256"])
+            explicit = root / "explicit"
+            subprocess.run([*cmd, explicit, "--project", project], check=True, stdout=subprocess.DEVNULL)
+            for name in ("CopperTop.GTL", "CopperBottom.GBL"):
+                expected = (explicit / "lite" / name).read_bytes()
+                self.assertGreater(expected.count(b"D01*"), 100)
+                for route in ("lite", "v5"):
+                    self.assertEqual((out / route / name).read_bytes(), expected)
+            for route in ("lite", "v5"):
+                self.assertNotEqual((cached / route / "CopperTop.GTL").read_bytes(),
+                                    (out / route / "CopperTop.GTL").read_bytes())
+
+            def reject(message, *args):
+                failed = root / "failed"
+                p = subprocess.run([*cmd, failed, *args], capture_output=True)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn(message, p.stderr)
+                self.assertFalse(failed.exists())
+
+            reject(b"cannot ignore", "--standalone")
+            reject(b"--direct cannot be combined", "--direct", "--project", project)
+            reject(b"external rules", "--rules", rules)
+            for f in (board, project, rules):
+                original = f.read_bytes()
+                f.write_bytes(original + b" ")
+                reject(b"SHA-256 mismatch")
+                f.write_bytes(original)
+            rules.unlink()
+            reject(b"unexpected input set")
+            project.with_suffix(".pro").write_bytes(b"")
+            reject(b"one detached project")
 
     def test_explicit_standalone_import_preserves_source_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

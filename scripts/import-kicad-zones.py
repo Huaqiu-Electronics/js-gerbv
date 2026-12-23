@@ -51,6 +51,9 @@ def standalone_project(board, folder, python):
     """Ask KiCad to persist the settings it loads for an explicitly standalone PCB."""
     if board.suffix != '.kicad_pcb' or not board.is_file():
         raise ValueError('Expected a standalone .kicad_pcb file')
+    index = board.parent / 'kicad-source' / board.with_suffix('.sources.json').name
+    if index.exists() or index.is_symlink():
+        raise ValueError(f'--standalone cannot ignore {index.name}')
     for suffix in ('.kicad_pro', '.pro', '.kicad_dru'):
         sibling = board.with_suffix(suffix)
         if sibling.exists() or sibling.is_symlink():
@@ -76,12 +79,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('board', type=Path)
     parser.add_argument('output', type=Path, help='new directory for HQPCBX and Gerber files')
+    parser.add_argument('--direct', action='store_true', help='import the original PCB without refilling zones')
     parser.add_argument('--project', type=Path, help='same-revision .kicad_pro or legacy .pro (default next to PCB)')
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
     parser.add_argument('--archive-board', help='verified ZIP source, e.g. designs.zip!/pcb/Board.kicad_pcb')
     parser.add_argument('--standalone', action='store_true',
                         help='use KiCad settings for a board without a project or custom rules')
     args = parser.parse_args()
+    if args.direct and (args.project or args.rules or args.archive_board is not None or args.standalone):
+        parser.error('--direct cannot be combined with project or refill options')
     if args.standalone and (args.project or args.rules or args.archive_board is not None):
         parser.error('--standalone cannot be combined with --project, --rules or --archive-board')
     if args.archive_board is not None and (args.project or args.rules):
@@ -90,7 +96,7 @@ def main():
     if output.exists() or output.is_symlink():
         parser.error(f'Output already exists at {output}')
 
-    # Each importer runs its own isolated fill from the original PCB.
+    # Each importer reads the original PCB and, unless direct, performs its own isolated fill.
     env = dict(os.environ)
     env.setdefault('KICAD_PYTHON', sys.executable)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -107,6 +113,8 @@ def main():
             except (ValueError, OSError, zipfile.BadZipFile) as exc:
                 parser.error(str(exc))
         command = ['node', Path(__file__).with_suffix('.js'), args.board.absolute(), result]
+        if args.direct:
+            command.append('--direct')
         if args.project:
             command.extend(['--kicad-project', args.project.absolute()])
         if args.rules:

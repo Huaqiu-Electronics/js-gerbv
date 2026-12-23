@@ -165,6 +165,59 @@ def remaining_copper(paired, verified):
     return [row for _, row in sorted(worst.values(), key=lambda x: (x[0][0], x[1]["seq"]))]
 
 
+def copper_summary(paired, project, *, detail=None):
+    """Rank physical layers independently for direct import and validated project refills."""
+    direct = {key: tuple(round(pair[t][1] * 10000) for t in ROUTES)
+              for key, pair in paired.items() if key[1].endswith(".Cu")}
+    if not direct:
+        return []
+    refilled, failed = {}, {}
+    if project:
+        for board in project["boards"]:
+            routes = [scores(board["result"][t]) for t in ROUTES]
+            for label in routes[0]:
+                if label.endswith(".Cu"):
+                    key = board["id"], label
+                    refilled[key] = tuple(route[label][1] for route in routes)
+                    if not all(route[label][0] for route in routes):
+                        failed[key] = refilled[key]
+
+    def ranking(values):
+        return sorted(values, key=lambda key: (-max(values[key]), key))[:5]
+
+    def cells(pair):
+        return " | ".join(f"{v / 10000:.4f}" for v in pair)
+
+    top = ranking(direct)
+    lines = ["", "## 铜层显著差前五", "",
+             "按同一板层 Lite、V5 对同目录 Gerber 的较大显著差降序排列，单位为 mm²。"
+             "同板可有多层入榜。工程重铺结果单列，不改变千板直导成绩。", ""]
+    if detail:
+        lines += [f"[四板复查明细、网格边与工程文件]({detail})", ""]
+    lines += ["### 原板直导前五与同提交工程重铺对照", ""]
+    if project:
+        measured = set(top).intersection(refilled)
+        lines += [f"直导前 {len(top)} 层涉及 {len({k[0] for k in top})} 块板，"
+                  f"已复验 {len(measured)} 层，重铺后两路均达标 {len(measured.difference(failed))} 层。", ""]
+    lines += ["| 样板序号 | 铜层 | 直导 Lite | 直导 V5 | 重铺 Lite | 重铺 V5 | 重铺判定 |",
+              "|---|---|---:|---:|---:|---:|---|"]
+    for key in top:
+        result = "— | — | 未复验"
+        if key in refilled:
+            verdict = "双路达标" if key not in failed else "未达标"
+            result = f"{cells(refilled[key])} | {verdict}"
+        lines.append(f"| {key[0]} | {key[1]} | {cells(direct[key])} | {result} |")
+    if project:
+        lines += ["", "### 同提交工程重铺后仍未达标的铜层前五", "",
+                  f"已复验 {len(project['boards'])} 板、{len(refilled)} 个铜层，其中 {len(failed)} 层至少一路未达标。"
+                  "未复验的板和独立板不参与此排名。"]
+        if failed:
+            lines += ["", "| 样板序号 | 铜层 | 重铺 Lite | 重铺 V5 |", "|---|---|---:|---:|"]
+            for key in ranking(failed):
+                lines.append(f"| {key[0]} | {key[1]} | {cells(failed[key])} |")
+    return lines
+
+
 def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
     """Persist an explicit complete direct rerun, independent of changes in scores."""
     sources = {r["序号"].zfill(4): r for r in manifest_rows}
@@ -186,6 +239,7 @@ def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
             summary["direct"] = info
             lines += format_batch("已登记的原板直导复跑", info, "_dual_work/timed-final/last-direct-run.json",
                                   saved["updated"], True)
+    project = None
     for name, file, title in (("project", "kicad-max-project-fill-20261222.json", "同一批原板按工程规则复验"),
                               ("standalone", "kicad-max-standalone-fill-20261222.json", "独立原板按 KiCad 本板设置复验")):
         path = work / file
@@ -198,7 +252,16 @@ def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
             lines += ["", f"### {title}", "", f"复验数据未通过核对，未计入本节。{error}"]
             continue
         summary[name] = info
+        if name == "project":
+            project = data
         lines += format_batch(title, info, "_dual_work/" + file, data["updated"], False)
+        # This is a subset of the latest project runs. Never add its counts twice.
+        hatch = [row for row in data["boards"] if row.get("hatchAudit")]
+        if name == "project" and hatch:
+            subset = compare_batch(dict(data, boards=hatch), sources, paired)
+            summary["hatch"] = subset
+            lines += format_batch("网格铜工程复验（已计入工程表）", subset,
+                                  "REPORT_Kicad1000_HATCH.md", data["updated"], False)
     write(results / "layer-batches.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     if "project" in summary and "standalone" in summary:
         verified = set(summary["project"]["boards"]) | set(summary["standalone"]["boards"])
@@ -213,4 +276,6 @@ def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
             for row in queue[:5]:
                 lines.append(f"| {row['seq']} | {row['layer']} | {row['litePixels']/10000:.4f} | "
                              f"{row['v5Pixels']/10000:.4f} |")
+    detail = work.parent / "REPORT_Kicad1000_TOP5.md"
+    lines.extend(copper_summary(paired, project, detail=detail.name if detail.is_file() else None))
     return lines

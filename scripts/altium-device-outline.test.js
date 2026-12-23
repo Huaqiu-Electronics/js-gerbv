@@ -70,9 +70,21 @@ test("signed bearings, reversals and contour boundaries survive grid conversion"
     { type: "L", x: 3, y: 5 }];
   const result = altiumDeviceOutline(commands, [...flags("++++"), ...flags("++")]);
   assert.deepEqual(result.slice(1).map(p => [p.type, p.x]),
-    [["M", -1], ["L", 8], ["L", 3], ["M", 3], ["L", 3]]);
+    [["M", -1], ["L", 3], ["L", 8], ["L", 3], ["M", 3], ["L", 3]]);
   const cubic = [null, { type: "M", x: 0, y: 0 },
     { type: "C", x1: 0, y1: 8, x2: 8, y2: 8, x: 8, y: 0 }];
   assert.equal(altiumDeviceOutline(cubic, flags("+--+")), cubic);
   assert.equal(altiumDeviceOutline(commands, undefined), commands);
+});
+
+test("device vertices survive independent coordinate rounding on the plot grid", () => {
+  const commands = [null, { type: "M", x: 0, y: 0 },
+    { type: "L", x: 1, y: -2 }, { type: "L", x: 1, y: -2 },
+    { type: "L", x: 2, y: -4 }];
+  const outline = altiumDeviceOutline(commands, flags("++++")).slice(1);
+  // A pitch of 101 Altium units is 256.54 nm. The middle vertex is no
+  // longer the midpoint when every vertex is plotted at 1 nm resolution.
+  const nm = v => Math.round(v * 101 * 2.54);
+  assert.deepEqual(outline.map(p => [nm(p.x), nm(-p.y) || 0]),
+    [[0, 0], [257, 513], [513, 1026]]);
 });

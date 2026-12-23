@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from scripts.kicad_layer_progress import batch_progress, compare_batch, format_batch, remaining_copper
+from scripts.kicad_layer_progress import batch_progress, compare_batch, copper_summary, format_batch, remaining_copper
 
 
 def result(copper, silk):
@@ -42,6 +42,47 @@ class LayerProgress(unittest.TestCase):
         self.assertEqual((copper["both"], silk["both"], info["passed"]), (1, 0, 0))
         self.assertEqual([x["layer"] for x in info["changes"] if x["lost"]], ["F Silk"])
         self.assertEqual(self.paired["0001", "F.Cu"]["lite"], (False, 0.05))
+
+    def test_top_five_preserves_both_layers_and_ranks_refill_failures_separately(self):
+        self.paired["0001", "B.Cu"] = {"lite": (False, 1), "v5": (False, 7)}
+        self.paired["0002", "In1.Cu"] = {"lite": (False, 6), "v5": (True, 0)}
+        for tag, sig in (("lite", .0499), ("v5", .05)):
+            self.board["result"][tag]["layers"].insert(0, dict(label="B.Cu", sig=sig, ok=sig < .05))
+        self.board["result"]["lite"]["layers"].reverse()
+        direct, residual = "\n".join(copper_summary(self.paired, self.batch)).split("### 同提交工程重铺后")
+        self.assertLess(direct.index("0001 | B.Cu"), direct.index("0002 | In1.Cu"))
+        self.assertIn("1.0000 | 7.0000 | 0.0499 | 0.0500 | 未达标", direct)
+        self.assertIn("6.0000 | 0.0000 | — | — | 未复验", direct)
+        self.assertIn("F.Cu | 0.0500 | 0.0500 | 0.0000 | 0.0000 | 双路达标", direct)
+        self.assertIn("0001 | B.Cu | 0.0499 | 0.0500", residual)
+        self.assertNotIn("F.Cu", residual)
+        self.assertNotIn("In1.Cu", residual)
+        self.assertNotIn("Silk", direct + residual)
+
+    def test_mismatched_commit_cannot_supply_refill_scores_to_ranking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.board["sourceCommit"] = "other"
+            (root / "kicad-max-project-fill-20261222.json").write_text(json.dumps(self.batch))
+            lines = batch_progress(root, root, self.manifest.values(), self.paired,
+                                   lambda path, text: path.write_text(text))
+            report = "\n".join(lines)
+            self.assertIn("复验数据未通过核对", report)
+            self.assertIn("0.0500 | 0.0500 | — | — | 未复验", report)
+            self.assertNotIn("重铺后仍未达标", report)
+
+    def test_hatch_is_an_audited_subset_of_project_measurements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.board["hatchAudit"] = {"F.Cu": {"edges": 100}}
+            (root / "kicad-max-project-fill-20261222.json").write_text(
+                json.dumps(dict(self.batch, updated="today")))
+            rows = batch_progress(root, root, self.manifest.values(), self.paired,
+                                  lambda path, text: path.write_text(text))
+            summary = json.loads((root / "layer-batches.json").read_text())
+            self.assertIn("REPORT_Kicad1000_HATCH.md", "\n".join(rows))
+            self.assertEqual(summary["project"], summary["hatch"])
+            self.assertEqual(summary["project"]["layers"], 2)
 
     def test_small_area_change_counted_even_when_board_stays_failed(self):
         for route in ("lite", "v5"):

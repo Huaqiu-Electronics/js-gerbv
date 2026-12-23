@@ -139,15 +139,86 @@ const right = left.map(({ x, y }) => ({ x: -x, y }));
 img.addFlashMultiPoly(10, 20, [left, right], 90);
 ```
 
+## Altium 已成面铜区
+
+Lite 和 V5 在导入时分别保存设计边界（BASE）和实际出片轮廓（ACTUAL）。同一铺铜的多个岛共用一份 ACTUAL，每个岛各自持有外环与孔环。内电层的直连、避空和热隔离由正式焊盘栈按层表达。导出时使用这些几何和连接信息，不重新解释 AD 的铺铜选项。
+
+二进制 Regions6 和 ASCII 的 MVX、MVY 及孔环坐标可以包含小数 AU（1 AU = 0.0001 mil）。实际成面坐标先在绝对 AU 上取最近整数，恰好半格时取偶数，再扣除原始图纸原点，转换到区域绘图网格。判定半格使用与扫描器相同的 AU 到毫米换算式。图纸原点为奇数 AU 时，交换取整和减法会改变结果。BASE 不做这次出片量化。
+
+在相邻的 PCB_V5/lite 目录执行以下测试，可检查半格两侧、岛孔归属、正式表回读以及过孔连接。
+
+```sh
+node --import tsx --test tests/altiumCopper.test.ts tests/altiumPolygonGrid.test.ts tests/altiumViaConnectivity.test.ts
+```
+
+在 js-gerbv 根目录可复核 `REPORT_AD_ISLAND_GRID.json` 和对应的变化层归档。下列命令核对四条通路的输入、原件、原点和基线，解压变化层并与样例 Gerber 重新计算 XOR。省略板号可核验整批。未变化层沿用经摘要核对的上次结果。
+
+```sh
+../gerber_compare/.venv/bin/python scripts/check-ad-island-grid.py ../PCB_V5/temp-samples/Altium_400plus_2 AD056 AD076 AD084 AD032
+```
+
+## Altium 丝印整圆
+
+Lite 和 V5 导入器从 Arcs6 或 ASCII Arc 读取丝印整圆时保留设计坐标精度。在源 AU 上将圆心 X 与半径相加得到右端起点，扣图纸原点后按 D01 网格量化。半径独立量化，由起点和半径还原正式图形的圆心、包围盒与路径段。导出器沿用正式圆形路径。部分圆弧、禁布和铜层走线不经过这一分支。
+
+在 js-gerbv 根目录可回读四板归档，核对原件、出片摘要及整圆的起点和半径。原生 X45 与导出 X36 用整数纳米比较，保留同坐标重复图元。
+
+```sh
+python3 ../PCB_V5/temp-samples/Altium_400plus_2/AD_four_circles_20261223/verify.py
+```
+
 ## Altium 字形与反白框
+
+Lite 与 V5 从 Texts6 和 ASCII Text 读取不带框、非反白的笔画字和 TrueType 文字时，按原始 AU 换算落笔点和正字高。自由 TrueType 文字使用显式对齐点时，两轴也保留源精度。字形变换前不吸附公制网格。缺失、零值、负值仍按原有字高规则处理。
+
+内置笔画字库中部分顶点只保存四位小数。Default 的字格除数为 6.00194，Sans 和 Serif 为 21.0045。以十分格为单位反解后，只有重新编码与原值完全相等才恢复字格坐标。字距保持原值。完成排版、镜像和旋转后才按绘图网格取整。例如 Sans 的 0.8093 不能由第 17 格精确回写，按原值绘制。解码时不读取样例文件。
+
+源文件同时声明 ORIGINX、ORIGINY 时，两种导入器另存整数 `altium_origin_x_au` 和 `altium_origin_y_au`。导出器通过 `altiumStrokeOriginAu: { x, y }` 交给普通笔画字。每个字符的进给独立量化到 AU，测宽、居中和绘制共用该进给。端点先镜像、旋转，再在图纸相对坐标系按 D01 的 X45 网格取整，最后加回图纸毫米偏移。两个相邻 AU 可以对应同一个毫米绘图格，缺轴时不能从毫米值倒推。旧工程、文本框和反白字沿用原排版。
+
+自由 TrueType 单行文字沿用该原点。完成墨区测量、排版、镜像和旋转后，先将局部位移还原到 AU，再按相对图纸原点的成面坐标换算 X45。半格按定点绝对值进位，恢复正负号后经过单精度绘图坐标，最后加回毫米原点。笔画字的 D01 半格规则独立保留。
+
+四板复算见 [AD 单行反白字四路报告](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_KNOCKOUT.md) 和[上次自由 TrueType 复测](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_TTF.md)。以下命令从样例原件和出片归档重新检查原点、面积、线段端点与区域顶点。
+
+```sh
+node --test scripts/altium-stroke-quote.test.js scripts/altium-metrics.test.js
+d=../PCB_V5/temp-samples/Altium_400plus_2/AD_four_knockout_20261223
+g=../gerber_compare
+node "$d/check-origin.cjs"
+python3 "$d/verify.py"
+"$g/.venv/bin/python" -B "$d/recheck.py" "$g" --all
+work=$(mktemp -d)
+"$g/.venv/bin/python" -B "$d/endpoints.py" "$g" "$work/endpoints.json"
+cmp "$work/endpoints.json" "$d/endpoints.json"
+"$g/.venv/bin/python" -B "$d/vertices.py" "$g" "$work/vertices.json"
+cmp "$work/vertices.json" "$d/vertices.json"
+```
 
 启用 Altium 设备网格时，TrueType 曲线按设备坐标细分。在每个参数区间用二阶导数的端点值约束弦插值误差，各轴上限为半个设备像素，再按 28.4 定点和整像素顺序量化。固定步数无法对不同字号提供相同的误差上限。
 
-对带独立框角和基线原点的单行反白文字，先反转正交旋转和镜像，再用局部左边距、框宽高、基线及字体度量核对整数设备网格。仅接受四边等距且唯一可解的网格。尺寸冲突、边缘量化有歧义或字形为合成样式时沿用原设备配置。求解只用工程和字体数据，不读取参照 Gerber。
+同一轮廓只合并连续重合的设备点。保留直线上的中间点，直到每个点分别转换到 Gerber 绘图网格。设备间距为 101 AU 时，横坐标 0、1、2 对应 0、257、513 nm，纵坐标 0、2、4 对应 0、513、1026 nm。提前省去中间点会改变成像边界。该规则适用于所有经此路径绘制的 Altium 字形，包括铜层文字。
+
+对带独立框角和基线原点的单行反白文字，Lite 和 V5 保留两个锚点、字号和框尺寸的 AU 精度。导出时先反转正交旋转和镜像，扣除等宽边距，再用字面宽、高及基线下方的高度约束像素间距。框角和基线分别按自己的原点转换到 X45。
+
+同一工程、同一字体族有多个字号时，逐段求解 `pitch = floor(sizeAU / deviceHeight)`，每一项尺寸必须整除于对应的像素间距。只保留唯一一组间距，再按字重和斜体分别用实际提示轮廓及 hmtx 进给逐字核对。所有标签的三项尺寸均精确匹配，且只有一个 em 像素值满足时才使用联合结果。为限制外部字体探针开销，超过 16 个候选时跳过整组联合求解，不截取前 16 个挑选。联合求解未给出唯一解时仍按原来的单字框规则验证。合成样式沿用原设备配置。求解只读取工程和字体数据。
 
 ```sh
 node --test scripts/altium-device-outline.test.js scripts/altium-metrics.test.js
 ```
+
+## Altium 阻焊顺序隔离对照
+
+独立脚本对同一份 HQPCBX 出片两次。先走正式顺序，再在进程内的新阻焊图像上逐个绘制带孔区域的外环和清除孔，之后绘制独立焊盘、过孔和其他图元。只接收单外环、线段首尾闭合的已成面区域。所有顶点来自正式区域段表，禁用近圆收缩。多个区域彼此覆盖时，后画的孔可以清除前面的区域，因此对照文件仅供诊断。脚本核对其他输出文件未变，退出后不会改变正式导出顺序。
+
+从本仓库根目录运行，第二个参数指向同时包含 ORM、导出模块及其依赖的 Lite 构建目录。每次使用新的输出目录。重复验证历史数据时先核对工程、构建和字体版本。
+
+~~~sh
+root=../PCB_V5/temp-samples/Altium_400plus_2
+work=$(mktemp -d)
+HQPCB_FONT_DIR="$root/AD001/fonts_extracted" node scripts/ad-mask-order-check.js --comparison-only \
+  ../PCB_V5/lite/dist "$root/AD032/Board.lite.hqpcbx" "$work/order"
+~~~
+
+输出为带有 `COMPARISON ONLY` 标记的文本和 `order.json`，包含各层图元、孔数和前后摘要。样例根目录的 `REPORT_AD_FOUR_LOCATIONS.md` 提供四路结果及独立复算命令。隔离结果不计入制造层通过率。
 
 ## Altium 板框原生指令复核
 
@@ -236,7 +307,7 @@ Lite 的制造导入入口为 `convertKicadForGerber`。核验时应重新打开
 
 带轮廓字体的工程需要在导入和 Gerber 导出时使用相同的字体目录和 Fontconfig 配置。KiCad 同时请求粗体、斜体时依次传入两个 `FC_STYLE` 值。可以用 `fc-match 'Family:style=Bold,Italic'` 检查实际字面。缺少指定字体时，记录字体文件和配置版本，单列不同环境的比对结果。
 
-参考文件在出图前重铺过时，可另跑一次带工程设置的导入。使用带 `pcbnew` 的 KiCad Python、已构建的 Lite 和 PCB_V5。工程文件须与板同版本。默认查找同目录的同名 `.kicad_pro`，缺失时查找同名 `.pro`，两者都没有则报错。可用 `--project` 指定确切文件。`.kicad_dru` 默认从工程文件旁读取，也可用 `--rules` 指定。可通过 `KICAD100_LITE_ROOT` 和 `KICAD100_V5_CLI` 指定构建路径。
+参考文件在出图前重铺过时，可另跑一次带工程设置的导入。使用带 `pcbnew` 的 KiCad Python、已构建的 Lite 和 PCB_V5。工程文件须与板同版本。默认查找同目录的同名 `.kicad_pro`，缺失时查找同名 `.pro`。两者都没有时检查下述同提交工程清单，仍找不到工程则报错。可用 `--project` 指定确切文件。`.kicad_dru` 默认从工程文件旁读取，也可用 `--rules` 指定。可通过 `KICAD100_LITE_ROOT` 和 `KICAD100_V5_CLI` 指定构建路径。
 
 清单中的上游路径指向 ZIP 内的板时，可用 `--archive-board 'original.zip!/hw/Board.kicad_pcb'` 代替 `--project` 和 `--rules`。提供清单固定提交的 ZIP 及精确条目路径。脚本先核对 ZIP 内 PCB 与本地原板的 SHA-256，再将包内同目录、同名的工程设置和可选规则复制到临时目录，优先使用 `.kicad_pro`。PCB 或设置条目重复、缺少同名工程或原板字节不同时会报错。两个导入器读取本地原板。参考 Gerber 始终取自该原板旁的 Gerber 目录。
 
@@ -288,6 +359,47 @@ python3 scripts/prepare-kicad-gerber-source.py Board.kicad_pcb /tmp/board-prepar
 临时副本会改变 `filled_polygon`，结果单列为诊断记录。保留原始 PCB 和同目录 Gerber，主报告仅统计原始输入。诊断时记录原板版本、工程文件版本和 KiCad CLI 版本。
 
 ### KiCad 原板逐层核对
+
+[铜层显著差前五](REPORT_Kicad1000_DIRECT.md#铜层显著差前五)按板号和物理层分别展示 Lite、V5 直导与同提交工程重铺实测值。原板直导的排名允许同板多层上榜，工程重铺的剩余差异单独排名。工程记录须通过原板摘要、固定提交、参考层、阈值和双路完整性检查。未复验的层显示为“未复验”。[四板全层复查及可打开的工程](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_TOP5.md)
+
+在 js-gerbv 目录下设置好 `KICAD_PYTHON` 和两路运行环境后，可用同一块原板分别生成两组输出。下例使用 0338 的固定提交工程。直导对比有未达标层时返回非零退出码。请分别运行两组命令。
+
+```bash
+pcb=../PCB_V5/temp-samples/PCB_Gerber_1000/0338_KC-95555F8762F128_keyboard-ch32x-75/keyboard-ch32x-75.kicad_pcb
+out=$(mktemp -d)
+python3 scripts/import-kicad-zones.py "$pcb" "$out/direct" --direct
+python3 scripts/compare-kicad-gerber.py "$pcb" "$out/direct" --both
+
+python3 scripts/import-kicad-zones.py "$pcb" "$out/project"
+python3 scripts/compare-kicad-gerber.py "$pcb" "$out/project" --both
+```
+
+`--direct` 保留原板填充缓存，不能与工程、规则、归档或独立板重铺选项合用。两组均从原板转换，重开正式工程导出后才读取同目录 Gerber。
+
+KiCad 的网格铜若已有本层 `filled_polygon`，网孔和热桥就已经存在于实际轮廓中。V5 只绘制这些轮廓，避免给同一层再生成一遍默认网格。未填充的层保留源网格模式。需要按工程规则重新出图时，使用同提交工程重铺。打开速度和缓存与参考之间的差异分开验收，见 [0338 复验](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_0338.md)。
+
+#### 网格铜按同提交工程重铺
+
+当原板和工程分开存放时，可在原板旁的 `kicad-source/` 放置 `Board.sources.json`、同名工程（`.kicad_pro` 或 `.pro` 只放一份）和可选的 `Board.kicad_dru`。清单中的 `commit` 记录 40 位提交号，`sha256` 以完整文件名为键，列出原板、工程和规则的 SHA-256。清单只记录来源和摘要，不存填充数据。[0338 的实际清单](../PCB_V5/temp-samples/PCB_Gerber_1000/0338_KC-95555F8762F128_keyboard-ch32x-75/kicad-source/keyboard-ch32x-75.sources.json)
+
+显式工程和原板旁的同名工程优先。使用清单时，Lite 和 V5 分别在自己的隔离副本上校验输入。缺件、摘要不符、工程不唯一或混用外部规则时中止。`--standalone` 不能忽略已有清单。普通打开与原板直导继续读取板内缓存。
+
+```sh
+out="$(mktemp -d)/result"
+python3 scripts/import-kicad-zones.py Board.kicad_pcb "$out"
+node scripts/check-kicad-copper.js "$out/lite.hqpcbx" "$out/v5.hqpcbx" Board.kicad_pcb --refill-zones
+export PYTHONPATH=../gerber_compare
+../gerber_compare/.venv/bin/python scripts/compare-kicad-gerber.py --both Board.kicad_pcb "$out"
+../gerber_compare/.venv/bin/python scripts/check-kicad-hatch.py Board.kicad_pcb "$out"
+```
+
+最后一条命令用于采用标准铜层名的 KiCad 板。独立重铺后，从显式网格填充区读取每条有向边，按整数纳米、方向和重数核对参考及两份 Gerber 的深色 G36 轮廓。未逐条匹配时返回 1。此项检查用于定位网格差异，整层验收仍以同目录 Gerber 的显著差为准。详见[14 板逐层与逐边报告](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_HATCH.md)。
+
+可选的 V5 桌面回归命令为 `python3 scripts/check-kicad-hatch-open.py "/path/to/HQ PCB" Board.kicad_pcb Board.hqpcbx`。使用已有网格填充的板，脚本逐个打开临时副本，检查场景提交和重复铺网，等待延迟孔洞剖分、显示收尾及拾取预热。可用 `--max-follow-ms` 对打开事件后的显示收尾设置回归上限。计时不含程序启动，结束后仅关闭本次启动的测试进程。
+
+`open_ms` 计到 V5 报告打开完成。`cpu_ms` 记录工作线程的孔洞剖分。`mesh_ms` 还包含等待和上传。`follow_ms` 从打开完成计到显示收尾，`total_ms` 从发起打开计到显示收尾。拾取预热另有定时延迟，检查其完成事件，不将等待时间计入显示耗时。
+
+V5 显示单环时，端点完全相同且方向相反的割线在偶奇填充中抵消。按扫描带配对左右边，相邻带使用同一对边时共享一个梯形。保留原始折点，显式孔和带内交叉继续使用原有剖分器。该优化仅作用于显示网格。
 
 [千板报告的原板逐层进度](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000.md#原板逐层进度)按参考层名和原板编号核对 Lite、V5。首表展示直导全量及相对固定快照的新增、回退。后续分表分别列出已登记的直导复跑、同提交工程复验和独立板复验。比较基准为各板同目录 Gerber，工程分表的前后值使用同一组原板当前直导成绩。每批完整计入，包括回退和未变化的层。
 

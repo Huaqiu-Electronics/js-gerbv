@@ -266,13 +266,13 @@ function sourceForAudit(src, file, options) {
 if (require.main === module) {
   const { positionals: files, values } = require("node:util").parseArgs({
     allowPositionals: true,
-    options: { project: { type: "string" }, rules: { type: "string" } },
+    options: { project: { type: "string" }, rules: { type: "string" }, "refill-zones": { type: "boolean" } },
   });
-  const refill = values.project !== undefined;
+  const refill = values.project !== undefined || values["refill-zones"];
   if ((files.length !== 2 && files.length !== 3) ||
-      (refill && (!values.project || files.length !== 3)) ||
+      (refill && files.length !== 3) || values.project === "" ||
       (values.rules !== undefined && (!refill || !values.rules))) {
-    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb [--project 同提交工程 [--rules 规则]]]");
+    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb [--refill-zones | --project 同提交工程 [--rules 规则]]]");
     process.exitCode = 2;
   } else {
     const lite = process.env.KICAD100_LITE_ROOT || path.resolve(__dirname, "../../PCB_V5/lite");
