@@ -157,6 +157,24 @@ node --import tsx --test tests/altiumCopper.test.ts tests/altiumPolygonGrid.test
 ../gerber_compare/.venv/bin/python scripts/check-ad-island-grid.py ../PCB_V5/temp-samples/Altium_400plus_2 AD056 AD076 AD084 AD032
 ```
 
+## Altium 内电层长圆热焊盘
+
+Lite 和 V5 按物理层处理长圆孔的四辐热隔离。端圆半跨距、内外半径和半辐宽先在整数 AU 中计算，再转成整数 nm 写入正式焊盘栈的四瓣轮廓。直连、避空和圆孔各自沿用既有路径。
+
+出片端校验四个闭环的全部 24 段。对于可由整数 AU 精确还原的公制长圆热槽，js-gerbv 把旋转后的局部坐标取整为 AU，再按 127/500 换算为 X45 刻度。闪光中心沿用工程坐标。编辑后的轮廓若不再满足标准宏的几何条件，仍按实际轮廓绘制。
+
+[四路复测报告](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_SLOTS.md) 记录源尺寸、重开后的栈结构、宏几何和整层面积。下列命令从样例原件和出片归档复查。
+
+~~~sh
+node --test scripts/altium-slot.test.js
+root=../PCB_V5/temp-samples/Altium_400plus_2
+d="$root/AD_four_slots_20261223"
+g=../gerber_compare
+tmp=$(mktemp -d)
+"$g/.venv/bin/python" -B "$d/thermal.py" "$root" "$g" "$tmp/thermal.json"
+cmp "$tmp/thermal.json" "$d/thermal.json"
+~~~
+
 ## Altium 丝印整圆
 
 Lite 和 V5 导入器从 Arcs6 或 ASCII Arc 读取丝印整圆时保留设计坐标精度。在源 AU 上将圆心 X 与半径相加得到右端起点，扣图纸原点后按 D01 网格量化。半径独立量化，由起点和半径还原正式图形的圆心、包围盒与路径段。导出器沿用正式圆形路径。部分圆弧、禁布和铜层走线不经过这一分支。
@@ -177,16 +195,24 @@ Lite 与 V5 从 Texts6 和 ASCII Text 读取不带框、非反白的笔画字和
 
 自由 TrueType 单行文字沿用该原点。完成墨区测量、排版、镜像和旋转后，先将局部位移还原到 AU，再按相对图纸原点的成面坐标换算 X45。半格按定点绝对值进位，恢复正负号后经过单精度绘图坐标，最后加回毫米原点。笔画字的 D01 半格规则独立保留。
 
-四板复算见 [AD 单行反白字四路报告](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_KNOCKOUT.md) 和[上次自由 TrueType 复测](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_TTF.md)。以下命令从样例原件和出片归档重新检查原点、面积、线段端点与区域顶点。
+AD 丝印的非整圆弧由 Lite 和 V5 在导入时换算。扫描器保留源圆心和半径精度，写入器按源角度在整数 AU 上构造起终点。两端分别扣除图纸原点并换算到 X45，圆心偏移 I、J 作为向量独立换算。将起点加上偏移即可得到工程中的绝对圆心。缺原点或投影会把短弧变成整圆时保留源几何。js-gerbv 直接消费现有图形段。
+
+在 AD 顶底丝印层上，非禁布直线与圆弧的笔宽由源 WIDTH 决定。Lite 和 V5 使用光圈尺寸换算，1 AU 等于 127/500 个 X45 刻度。笔宽不随图纸原点平移，也不吸附到邻近的四位小数。圆心、半径和笔宽分别换算。
+
+[丝印笔宽四路报告](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_WIDTHS.md) 和[百板总览](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_OVERALL_INDEX.md) 分别记录指令和面积结果。前次[丝印开弧](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_ARCS.md)、[单行反白字](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_KNOCKOUT.md)及[自由 TrueType](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_TTF.md)复测保留在各自归档。以下命令从样例原件和出片归档复查。
 
 ```sh
 node --test scripts/altium-stroke-quote.test.js scripts/altium-metrics.test.js
-d=../PCB_V5/temp-samples/Altium_400plus_2/AD_four_knockout_20261223
+d=../PCB_V5/temp-samples/Altium_400plus_2/AD_four_widths_20261223
 g=../gerber_compare
 node "$d/check-origin.cjs"
 python3 "$d/verify.py"
 "$g/.venv/bin/python" -B "$d/recheck.py" "$g" --all
 work=$(mktemp -d)
+python3 "$d/apertures.py" > "$work/apertures.json"
+cmp "$work/apertures.json" "$d/apertures.json"
+python3 "$d/arcs.py" > "$work/arcs.json"
+cmp "$work/arcs.json" "$d/arcs.json"
 "$g/.venv/bin/python" -B "$d/endpoints.py" "$g" "$work/endpoints.json"
 cmp "$work/endpoints.json" "$d/endpoints.json"
 "$g/.venv/bin/python" -B "$d/vertices.py" "$g" "$work/vertices.json"
@@ -223,6 +249,60 @@ HQPCB_FONT_DIR="$root/AD001/fonts_extracted" node scripts/ad-mask-order-check.js
 ## Altium 板框原生指令复核
 
 正式导出保留闭合板框。下列命令只用于诊断样例 Gerber 中的初始省轴和弧后顶点问题，默认关闭。复现文件带有 `COMPARISON ONLY` 标记，可能含初始坐标未定义或两端半径不同的圆弧，**不可用于生产**。
+
+### 从重开的工程单独验收
+
+Lite 的 `projectToAltiumProfileComparison` 需要当前通路的 HQPCBX 及其原始 PcbDoc。常规的 `projectToGerberFiles` 仍只返回制造文件。下例在 Lite 的构建目录下运行，第二个参数传入同一次导入的二进制或 ASCII 源文件。
+
+```js
+const { loadProject } = require("./orm");
+const { projectToAltiumProfileComparison } = require("./src/export/toGerbv");
+const { manufacturing, comparison } = projectToAltiumProfileComparison(
+  loadProject(projectPath), pcbDocPath
+);
+// manufacturing.files 包含正常闭合板框。独立文本只写入另建的验收目录。
+require("node:fs").writeFileSync(
+  require("node:path").join(reviewDirectory, comparison.name), comparison.text, { flag: "wx" }
+);
+```
+
+源顶点表提供合并前的顶点顺序和重复次数。兼容入口核对整数 AU 原点、闭合轮廓、直线、轴向弧的入口、旋向、圆心和弧尾，再用工程出片坐标生成 X45。遇到非轴向弧、额外轮廓、原点缺失或不一致时停止。比对文本已扣图纸原点，和样例原件比较时无需再平移。生产文件始终使用工程坐标。
+
+### 四板四路批量验收
+
+在当前仓库运行下列命令，输出目录须为尚未创建的新目录。普通百板命令及制造出片默认值不变。
+
+```sh
+root=../PCB_V5/temp-samples/Altium_400plus_2
+node "$root/run_ad001_four_paths.mjs" --four-acceptance ./ad-four-review
+node --test scripts/ad-four-acceptance.test.mjs
+```
+
+批处理从原始 PcbDoc 生成 16 份工程，再独立导入授权的 6 份补充输入。所有工程均经重开出片，每层都与对应样例的 Gerber 原件比较。只在当前运行中复用原件、导出、原点、比较器、分辨率、层名和限值相同的栅格结果。无需历史工程、出片压缩包或历史成绩。输出目录中的 `REPORT.md`、`summary.json`、`layers.json` 和 `inputs.json` 分别记录验收表、汇总、逐层指标及导入摘要。
+
+| 输出列 | 输入及板框 | 通过条件 |
+|---|---|---|
+| original | 样例原档，闭合板框 | 单列默认成绩 |
+| supplemented | 013 指定标签用板内 Arial，032 的 ASCII 副本补入同版二进制三个外扩值，仍保留闭合板框 | 单列补充输入成绩 |
+| compatibility | 在补充列基础上，024、048 的板框另用独立指令文本比对 | 四路全部制造层达标才返回 0 |
+
+此开关单独使用。程序拒绝跳过导入、调整阈值或只跑部分通路。独立文本位于 `comparison-only/`，禁止用于生产。样例、工程或输出缺失，非授权层变化，或兼容列任何一项超限，均返回非零。默认超限会如实记录并继续其余通路。
+
+需要当前 Lite 构建、V5 CLI、gerber_compare 的虚拟环境和安装了 olefile 的 Python 3。可通过 `AD100_LITE_ROOT`、`AD100_V5_CLI`、`AD100_COMPARATOR`、`OLE_PYTHON` 指定路径。若本仓库与 PCB_V5 不在同一父目录，可设置 `AD100_JS_GERBV_ROOT`。样例中的 `AD_four_reopen_20261223` 提供输入清单和副本生成脚本。详见[批量验收报告](../PCB_V5/temp-samples/Altium_400plus_2/REPORT_AD_FOUR_BATCH.md)。
+
+### 四板工程归档复核
+
+在本地 Altium 样例根目录，`REPORT_AD_FOUR_REOPEN.md` 分列原始输入、补充输入后重开工程的常规出片、独立板框兼容比对。复核脚本解压到临时目录并校验归档摘要。先重开 16 份工程，检查全部常规文件和独立比对文本，再与各样例的 Gerber 原件逐层比较。
+
+```sh
+cd ../PCB_V5/temp-samples/Altium_400plus_2
+export HQPCB_FONT_DIR="$PWD/AD001/fonts_extracted"
+../../../gerber_compare/.venv/bin/python -B AD_four_reopen_20261223/check_archive.py
+```
+
+013 的字族和 032 的外扩值仅在明确指定的输入副本中提供。重开过程不修改工程，常规导出不读取另一种源格式或参考 Gerber。024、048 的兼容文本只供比较，制造目录仍保留闭合板框。
+
+### 命令行诊断
 
 在 js-gerbv 根目录执行。样例目录应有两种 PcbDoc、当前版本的四路正式导出和逐层报告。V5 ASCII 旧版曾因 AU 到毫米的乘除顺序在半纳米处跨格，需先重新导入出片。脚本默认使用相邻 PCB_V5 的 Lite 构建和 gerber_compare 环境。可用 `AD100_LITE_ROOT` 指定 Lite 构建根目录。
 

@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const { board, nativeProfile, check, arcMode, trackTicks } = require("./ad-profile-trace.js");
 const { replay } = require("./ad-profile-replay.js");
+const { comparisonProfile } = require("../lib/altium-profile-comparison.js");
 
 function plot(lines) {
   return ["%MOMM*%", "%FSLAX36Y36*%", "%IPPOS*%", "%ADD10C,0.025400*%", "G54D10*",
@@ -16,6 +17,19 @@ const rect = { ox: 5000, oy: 1000, vertices: [
 ] };
 const lines = plot(["G01X0Y2540D02*", "G01X0Y7620D01*", "G01X25400Y7620D01*",
   "G01X25400Y2540D01*", "G01X0Y2540D01*"]);
+
+test("reopened project requires exact origin, unambiguous Board fields and unchanged geometry", () => {
+  const origin = { x: rect.ox, y: rect.oy };
+  const record = "|RECORD=Board|ORIGINX=0.5mil|ORIGINY=0.1mil" +
+    rect.vertices.map(({ x, y }, n) =>
+      `|RECORD=Board|KIND${n}=0|VX${n}=${x / 10000}mil|VY${n}=${y / 10000}mil`).join("");
+  assert.equal(comparisonProfile(record, origin, lines), replay(rect, lines));
+  for (const invalid of [undefined, { ...origin, y: origin.y - 1 }])
+    assert.throws(() => comparisonProfile(record, invalid, lines), /原点/);
+  assert.throws(() => comparisonProfile(record + "|VX1=0mil", origin, lines), /重复/);
+  assert.throws(() => comparisonProfile(record.replace("0.5mil", "214748.3648mil"), origin, lines), /越界/);
+  assert.throws(() => comparisonProfile(record, origin, lines.replace("Y7620", "Y7621")), /不符/);
+});
 
 test("comparison mode is opt-in and no file is produced by a bare invocation", () => {
   const result = spawnSync(process.execPath, [require.resolve("./ad-profile-replay.js")]);
