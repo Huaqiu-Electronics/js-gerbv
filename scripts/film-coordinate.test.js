@@ -66,6 +66,32 @@ test("axis-aligned strokes stay axial when only one end meets an arc", () => {
   assert.equal(gerber.match(/Y001007135[ID]/g)?.length, 2);
 });
 
+test("NC paths preserve pen lifts, labels and immutable aperture geometry", () => {
+  const image = createImage();
+  const cross = [[[1, 0], [-1, 0]], [[0, 1], [0, -1]]];
+  assert.ok(image.addFlashDrillPaths(1, 2, 0.1, cross));
+  assert.ok(image.addFlashDrillPaths(3, 4, 0.1, cross));
+  assert.ok(image.addFlashDrillPaths(5, 6, 0.1, cross, { text: "AB", size: 1, x: 1, y: 0 }));
+  cross[1][0][1] = NaN;
+  assert.equal(image.addFlashDrillPaths(2, 1, 0.1, cross), false);
+  const text = image.exportRs274x().toString();
+  assert.equal(text.match(/%AMDrill/g).length, 2);
+  assert.equal(text.match(/D03\*/g).length, 3);
+  const plain = text.split("%AMDrill")[1].split("%")[0];
+  assert.equal(plain.match(/^20,/gm).length, 2);
+  assert.equal(plain.match(/^1,/gm).length, 4);
+  assert.doesNotMatch(text, /NaN/);
+});
+
+test("an unframed NC tool number has only its own strokes", () => {
+  const image = createImage();
+  assert.equal(image.addFlashDrillPaths(0, 0, 0.1, []), false);
+  assert.ok(image.addFlashDrillPaths(0, 0, 0.1, [], { text: "H", x: 0, y: -0.5, size: 1 }));
+  const text = image.exportRs274x().toString();
+  assert.equal(text.match(/^20,/gm).length, 3);
+  assert.equal(text.match(/D03\*/g).length, 1);
+});
+
 test("NC symbols share apertures only for the same glyph and dimensions", () => {
   const image = createImage({ inchApertureQuantize: true });
   for (const [i, letter] of ["A", "A", "B"].entries()) {
