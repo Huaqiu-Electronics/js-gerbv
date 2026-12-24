@@ -686,27 +686,6 @@ try {
   }
 }
 
-{
-  // macOS Helvetica 是 TTC；KiCad FreeType 能读，opentype 不能。
-  const fsTtc = require("node:fs");
-  const assertTtc = require("node:assert/strict");
-  const { addText: addTextTtc } = require("../lib/add-text.js");
-  const ttc = "/System/Library/Fonts/Helvetica.ttc";
-  if (fsTtc.existsSync(ttc)) {
-    const imgTtc = gerbv.createImage();
-    addTextTtc(imgTtc, 0, 0, "A", {
-      height: 1.5,
-      widthScale: 1,
-      strokeWidth: 0.15,
-      layout: "kicad",
-      fontFile: ttc,
-      align: "left",
-      baseline: "bottom",
-    });
-    assertTtc.ok(imgTtc.__lastTextBounds && imgTtc.__lastTextBounds.width > 0);
-  }
-}
-
 console.log(
   "smoke ok backend=",
   gerbv.backend,

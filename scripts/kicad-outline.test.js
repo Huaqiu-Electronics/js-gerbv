@@ -11,6 +11,18 @@ const { addText } = require("../lib/add-text.js");
 
 const probe = process.env.JSGERBV_KICAD_FT_PROBE || path.join(__dirname, "ft-kicad-outline");
 const family = "Outline fixture";
+const helvetica = "/System/Library/Fonts/Helvetica.ttc";
+
+test("KiCad loads and draws macOS Helvetica TTC through FreeType", {
+  skip: !fs.existsSync(probe) ? "build scripts/ft-kicad-outline first"
+    : !fs.existsSync(helvetica) && "macOS Helvetica TTC is unavailable",
+}, () => {
+  const contours = [];
+  const image = { __drawContour: points => contours.push(points) };
+  addText(image, 0, 0, "A", { height: 1.5, layout: "kicad", fontFile: helvetica });
+  assert.ok(image.__lastTextBounds.width > 0);
+  assert.ok(contours.length > 0);
+});
 
 // A tiny TrueType fixture independent of the host's fonts. opentype.js
 // writes CFF, so supply a quadratic glyf outline and legacy pair kerning.
