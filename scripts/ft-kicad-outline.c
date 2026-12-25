@@ -187,10 +187,15 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
 
 int main(int argc, char **argv) {
     int synthetic_bold = 0, synthetic_italic = 0;
+    int face_index = 0;
     while (argc > 2) {
         if (strcmp(argv[1], "--embolden") == 0) synthetic_bold = 1;
         else if (strcmp(argv[1], "--italic") == 0) synthetic_italic = 1;
-        else break;
+        else if (strcmp(argv[1], "--face") == 0 && argc > 3) {
+            face_index = atoi(argv[2]);
+            --argc;
+            ++argv;
+        } else break;
         --argc;
         ++argv;
     }
@@ -198,7 +203,8 @@ int main(int argc, char **argv) {
     FT_Library ft;
     FT_Face face;
     if (FT_Init_FreeType(&ft)) return 2;
-    if (FT_New_Face(ft, argv[1], 0, &face)) return 3;
+    // KiCad FONTCONFIG::FindFont 返回 TTC 内的字面序号，不能固定取第 0 面。
+    if (FT_New_Face(ft, argv[1], face_index, &face)) return 3;
     const int faceSize = (int)(16 * 64 * 1.4);
     if (FT_Set_Char_Size(face, 0, faceSize, 1152, 0)) return 4;
     const double gscale = 72.0 / 1152.0;
