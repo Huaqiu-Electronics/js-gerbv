@@ -11,6 +11,38 @@ const { addText } = require("../lib/add-text.js");
 
 const probe = process.env.JSGERBV_KICAD_FT_PROBE || path.join(__dirname, "ft-kicad-outline");
 const family = "Outline fixture";
+
+test("KiCad outline subscripts and superscripts use reduced font outlines and preserve the following cursor", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-outline-script-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = makeFont(dir, "Regular");
+  const [plain] = JSON.parse(execFileSync(probe, [file, "A"], { encoding: "utf8" }));
+  const [small] = JSON.parse(execFileSync(probe, ["--script", file, "A"], { encoding: "utf8" }));
+  for (const [mark, offset] of [["_", -0.25], ["^", 0.45]]) {
+    for (const mirrorX of [false, true]) {
+      const result = [], height = 1.778, width = 1.524;
+      addText({ __drawContour: points => result.push(points) }, 10, -20, `A${mark}{A}A`, {
+        layout: "kicad", fontFile: file, fontFamily: family, height,
+        charWidth: width, valign: "baseline", angle: 90, mirrorX,
+      });
+      assert.equal(result.length, 3);
+      const starts = [0, plain.advance * width, (plain.advance + small.advance) * width];
+      for (let index = 0; index < 3; index++) {
+        const glyph = index === 1 ? small : plain;
+        const shift = index === 1 ? height * 0.64 * 1.4 * offset : 0;
+        const expected = glyph.contours[0].map(([x, y]) => {
+          const dx = (starts[index] + x * width) * (mirrorX ? -1 : 1);
+          const dy = shift - y * height;
+          return [Math.trunc(10e6 - dy * 1e6) / 1e6, Math.trunc(-20e6 + dx * 1e6) / 1e6];
+        });
+        if (JSON.stringify(expected[0]) === JSON.stringify(expected.at(-1))) expected.pop();
+        assert.deepEqual(result[index].map(p => [p.x, p.y]), expected);
+      }
+    }
+  }
+});
 const helvetica = "/System/Library/Fonts/Helvetica.ttc";
 
 test("KiCad loads and draws macOS Helvetica TTC through FreeType", {
