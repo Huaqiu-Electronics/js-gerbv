@@ -180,6 +180,11 @@ test("自定义锡膏盘内缩后两路正式表保留相同的整数端点和�
       .filter(s => s.contour_id === contours[0].id).map(s => [+s.x1, +s.y1]);
     const ys = points.map(p => p[1]);
     assert.equal(Math.max(...ys) - Math.min(...ys), 180000, route);
+    // 原生 F.Paste 的两条水平边各只有两个端点，锚盘右边界落在边内。
+    for (const y of [-90000, 90000]) {
+      assert.deepEqual(points.filter(p => p[1] === y).map(p => p[0]).sort((a, b) => a - b),
+        [-305000, 348506], route);
+    }
     rings.push(points.sort());
   }
   assert.deepEqual(rings[0], rings[1]);
@@ -459,7 +464,10 @@ test("KiCad 制造导入隔离热连接和孤岛策略，实际铜岛的修改�
       const arcs = project.rows("copper_pour_segment").filter(s => Number(s.segment_type) === 2);
       assert.equal(arcs.length, 2);
       for (const s of arcs) {
-        assert.deepEqual([s.cx, s.cy, s.radius, s.clockwise].map(Number), [12000000, -4000000, 4000000, 0]);
+        assert.deepEqual([s.cx, s.cy, s.radius].map(Number), [12000000, -4000000, 4000000]);
+        // 同一逆时针半圆。CPR1 用有符号扫角，旧表用方向位。
+        if (Object.hasOwn(s, "clockwise")) assert.equal(Number(s.clockwise), 0);
+        else assert.equal(Number(s.sweep_angle_deg), 180);
       }
     }
     assert.ok(project.rows("pad_geometry").every(p => !p.raw_geom_json && !p.fill_options_json));
@@ -604,7 +612,8 @@ test("自定义焊盘先合并有向圆环和锚盘，再从孔向左作水平�
   const circle = width => `(gr_circle (center 2.6 0) (end 5 0) (width ${width}) (fill no))`;
   const bar = "(gr_line (start 2.6 -2.4) (end 2.6 2.4) (width 0.2))";
   const kicadPath = path.join(dir, "annuli.kicad_pcb");
-  const pads = [circle("1.2"), circle("1.200001"), circle("1.2") + bar, bar + circle("1.2")];
+  const pads = [circle("1.2"), circle("1.200001"), circle("1.2") + bar, bar + circle("1.2"),
+    circle("1.200006")];
   fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator pcbnew)
     (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup) (net 0 "")
     (footprint "Ring" (layer "F.Cu") (at 10 10)
@@ -636,13 +645,14 @@ test("自定义焊盘先合并有向圆环和锚盘，再从孔向左作水平�
     // 同一组图元无论顺序，都必须在孔内保留竖条并形成两条切口。
     assert.ok(cuts.includes(2) && cuts.every(n => n === 1 || n === 2), route);
     const single = outlines.filter(r => r.bridges.length === 1);
-    assert.equal(single.length, 2);
+    assert.equal(single.length, 3);
     for (const { edges, bridges } of single) {
       assert.equal(edges.length, 107);
-      assert.equal(bridges[0][2], 800000);
       assert.equal(Math.abs(bridges[0][1]), 117978);
     }
-    assert.deepEqual(single.map(r => Math.max(...r.edges.map(e => e[0]))).sort(), [5595280, 5595281]);
+    // 正式表逐纳米保留外边界及孔的切口，光圈复用仅发生在出图阶段。
+    assert.deepEqual(single.map(r => [Math.max(...r.edges.map(e => e[0])), r.bridges[0][2]]).sort(),
+      [[5595280, 800000], [5595281, 800000], [5595283, 800003]]);
     const files = exportFormalLayers(p, projectToGerberFiles, route);
     const top = files.find(f => f.name.endsWith(".GTL")).data.toString();
     const flashes = new Map();
@@ -658,7 +668,10 @@ test("自定义焊盘先合并有向圆环和锚盘，再从孔向左作水平�
         flashes.set(+flash[1], aperture);
       }
     }
-    assert.deepEqual([...flashes.keys()].sort(), [10000000, 20000000, 30000000, 40000000]);
+    assert.deepEqual([...flashes.keys()].sort(), [10000000, 20000000, 30000000, 40000000, 50000000]);
+    // KiCad GERBER_PLOTTER 的 polyCompare 允许同序顶点每轴相差至多 2 nm。
+    assert.equal(flashes.get(10000000), flashes.get(20000000));
+    assert.notEqual(flashes.get(10000000), flashes.get(50000000));
     assert.equal(flashes.get(30000000), flashes.get(40000000));
     assert.equal(new Set(flashes.values()).size, 3);
     const shapes = outlines.map(r => r.edges.map(e => e.join(",")).sort().join("|"));

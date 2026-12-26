@@ -440,6 +440,28 @@ python3 scripts/prepare-kicad-gerber-source.py Board.kicad_pcb /tmp/board-prepar
 
 ### KiCad 原板逐层核对
 
+发布后运行 `python3 scripts/check_kicad_copper_reports.py ../PCB_V5/temp-samples/PCB_Gerber_1000`。检查器按清单定位原板，同目录 `Gerber/*.gbrjob` 的物理层号决定参考文件。它分别核对 Lite、V5 的主表可见失败项、`timed-final` 逐层数据、逐板 Markdown 及已有的结果 JSON。即使仍为 FAIL，显著差变化一个像素也会报出。空列表表示记录一致，实际达标情况见[原板直导报告](REPORT_Kicad1000_DIRECT.md)。
+
+需要定位大铜差时，可在独立目录 `<直绘目录>/<四位板号>/<物理层名>/` 放入原板的逐字节副本和该层的 KiCad 直绘文件。每层只放一个 Gerber。直接绘制使用 `kicad-cli pcb export gerbers --no-protel-ext --layers <物理层名> -o <该层目录>/ <原板副本>`，不重铺。执行以下只读检查可复核该批次显著差最大的五个铜层。
+
+```sh
+root=../PCB_V5/temp-samples/PCB_Gerber_1000
+python3 scripts/check_kicad_copper_edges.py "$root" \
+  "$root/_dual_work/timed-cu-sync-20261226/verified-direct.json" "$native_dir"
+```
+
+`native_dir` 指向直绘目录。脚本核对原板、参考文件和双路导出文件的摘要，比较 G36 区域中以纳米为单位的有向直边及其重数。仅支持本批次的毫米制六位小数、单轮廓直线区域。检查不更新成绩，达标判定始终使用同目录参考的全层像素差。
+
+归档复核可运行 `python3 scripts/check_kicad_copper_edges.py "$root" --cached-top 100`。按主表各板层两路显著差的较大值取前 100 层，分别比较归档输出、同目录 Gerber 和 `_kplot_cache`。输出中 `missingVsCached` 与 `extraVsCached` 记录相对缓存缺失和多出的有向边数。缓存只供诊断，缺少缓存或遇到不支持的区域命令时会报错。
+
+`sameDirectedEdges` 直接核对两路的有向边和重数。每路另对直绘缓存计算 `missingUndirected`、`extraUndirected` 和 `sameSignedBoundary`。前两项只忽略端点顺序。后一项按整数方向和叉积区分直线，沿每条直线累计带符号的起止事件，往返切口和共线分段可精确抵消。这些字段不参与评分，也不判断焊盘、走线或不同极性的叠加效果。
+
+[大铜差第十批](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_CU10.md)按原板单层最大差排序。复验同一工程时，在累计表中替换旧测量，并保留原批次归属。主表的“最近一批工程复验”按测量记录的 `runId` 汇总，不重复增加工程数。
+
+显式重铺时，板级文本框由 KiCad 在隔离副本内计算显示行。按 UUID 核对原文，在显示行与字形键一致时使用实际换行。两路仍校验角度并把字形轮廓转换为正式几何。普通直导不调用 KiCad 排版。
+
+铜区审核兼容 V5 四列轮廓表和旧表。两种结构都按正式段检查相邻端点和首尾闭合，旧表还检查 `is_closed`。CPR1 的有符号扫角决定弧向，旧表按 `clockwise` 核对。
+
 [铜层显著差前五](REPORT_Kicad1000_DIRECT.md#铜层显著差前五)按板号和物理层分别展示 Lite、V5 直导与同提交工程重铺实测值。原板直导的排名允许同板多层上榜，工程重铺的剩余差异单独排名。工程记录须通过原板摘要、固定提交、参考层、阈值和双路完整性检查。未复验的层显示为“未复验”。[四板全层复查及可打开的工程](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_TOP5.md)
 
 在 js-gerbv 目录下设置好 `KICAD_PYTHON` 和两路运行环境后，可用同一块原板分别生成两组输出。下例使用 0338 的固定提交工程。直导对比有未达标层时返回非零退出码。请分别运行两组命令。
@@ -451,10 +473,14 @@ python3 scripts/import-kicad-zones.py "$pcb" "$out/direct" --direct
 python3 scripts/compare-kicad-gerber.py "$pcb" "$out/direct" --both
 
 python3 scripts/import-kicad-zones.py "$pcb" "$out/project"
-python3 scripts/compare-kicad-gerber.py "$pcb" "$out/project" --both
+python3 scripts/compare-kicad-gerber.py "$pcb" "$out/project" --both --report "$out/project.json"
 ```
 
 `--direct` 保留原板填充缓存，不能与工程、规则、归档或独立板重铺选项合用。两组均从原板转换，重开正式工程导出后才读取同目录 Gerber。
+
+`--both --report` 新建逐层 JSON，记录原板、参考文件和两路导出的 SHA-256，以及物理层、显著差、判定和错误。仅在参考与导出两份文件的摘要分别相同时复用已算出的 XOR，`xorSource` 标明计算来源。单层失败会保留两路明细并返回非零退出码。已有报告不会被覆盖。
+
+工程重铺时，Lite 与 V5 在各自的临时副本中保留阻焊文字和多边形，交给导入器处理一次外扩。封装内的线性尺寸端点及标注文字已使用板坐标，沿用板级尺寸解析。KiCad 光绘遍历板级铜区和非铜区，封装内部的填充缓存不再重复出图，禁铺规则和设计边界仍保留。见[第十一批逐板证据](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_CU11.md)。
 
 KiCad 的网格铜若已有本层 `filled_polygon`，网孔和热桥就已经存在于实际轮廓中。V5 只绘制这些轮廓，避免给同一层再生成一遍默认网格。未填充的层保留源网格模式。需要按工程规则重新出图时，使用同提交工程重铺。打开速度和缓存与参考之间的差异分开验收，见 [0338 复验](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_0338.md)。
 
@@ -576,6 +602,8 @@ node --test scripts/kicad-outline.test.js
 ```
 
 如需补充本机字体目录，在独立的 Fontconfig XML 中用 `include` 引入系统配置，用 `dir` 指定字体目录，并将 `FONTCONFIG_FILE` 指向该 XML。整批使用同一个环境。记录实际的字体文件和版本，缺字时的系统替代会影响所有含文字的层，包括铜和阻焊。未随 npm 包分发探针或字体。
+
+更换探针源码后先重新编译，再在 PCB_V5 的 `lite` 目录运行 `npm run build`，使两路使用相同版本。KiCad 轮廓字的归一化坐标以 17 位有效数字传递。按 KiCad 的整数行框和行宽对齐，镜像、旋转和平移完成后再向零截断到整数纳米。正片带孔字形由 Lite 的 `kicadGlyphRegions` 分字求非零绕数并集，在各自外环内向左切孔。此过程只处理文字，铜区的成面、岛孔和热焊盘连接由导入侧解析。
 
 KiCad 请求斜体而匹配的字体族缺少该样式时，探针在 HarfBuzz 排版后使用 KiCad 的 12° FreeType 矩阵。字形轮廓改变，字距保持不变。已匹配的斜体字面不再倾斜。验证时以原板同目录的 Gerber 为准，局部原生出图仅用于定位差异。
 

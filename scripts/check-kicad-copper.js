@@ -159,7 +159,10 @@ function inspectCopper(project, expectedGroups) {
   const nets = new Map(project.rows("constraint_net").map(row => [integer(row.id), row.netname]));
   const geometry = byParent(project.rows("copper_pour_geometry"), "pour_id");
   const regions = byParent(project.rows("copper_pour_region"), "geometry_id");
-  const contours = byParent(project.rows("copper_pour_contour"), "region_id");
+  const contourRows = project.rows("copper_pour_contour");
+  // HQPCBX 按表头绑定列，缺省单元格也有键。V5 四列表仅以正式段表达闭合。
+  const segmentOnly = contourRows.length > 0 && !Object.hasOwn(contourRows[0], "is_closed");
+  const contours = byParent(contourRows, "region_id");
   const segments = byParent(project.rows("copper_pour_segment"), "contour_id");
   const result = { pours: pours.length, actual: 0, regions: 0, contours: 0, segments: 0 };
   const groups = [];
@@ -173,7 +176,12 @@ function inspectCopper(project, expectedGroups) {
   function ring(contour, base) {
     // 空 BLOB 在文本格式中的默认标记是反斜杠、b 和空格。
     assert.ok(!contour.ring_data || contour.ring_data === "\\b ", "发现轮廓快照");
-    assert.equal(integer(contour.is_closed), 1, "铜区轮廓未闭合");
+    if (segmentOnly) {
+      assert.deepEqual(Object.keys(contour).sort(), ["contour_type", "id", "region_id", "seq_no"],
+        "铜区轮廓表结构不一致");
+    } else {
+      assert.equal(integer(contour.is_closed), 1, "铜区轮廓未闭合");
+    }
     const edges = take(segments, contour.id);
     assert.ok(edges?.length, "铜区轮廓缺少正式段");
     edges.sort((a, b) => integer(a.seq_no) - integer(b.seq_no));
@@ -195,7 +203,14 @@ function inspectCopper(project, expectedGroups) {
       if (type === 1) {
         assert.ok(coords[0] !== coords[2] || coords[1] !== coords[3], "存在零长直线段");
       }
-      return [type, ...coords, ...[s.cx, s.cy, s.radius, s.clockwise].map(integer)];
+      // CPR1 仅用有符号扫角表示弧向，旧表以 clockwise 为准，与正式出图一致。
+      let clockwise = integer(s.clockwise);
+      if (type === 2 && !Object.hasOwn(s, "clockwise")) {
+        const sweep = Number(s.sweep_angle_deg);
+        assert.ok(Number.isFinite(sweep) && sweep !== 0, "铜区圆弧缺少有符号扫角");
+        clockwise = Number(sweep < 0);
+      }
+      return [type, ...coords, ...[s.cx, s.cy, s.radius].map(integer), clockwise];
     });
     return [integer(contour.contour_type), base ? closedDigest(chain) : digest(chain)];
   }

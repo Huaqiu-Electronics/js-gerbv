@@ -104,6 +104,19 @@ test("NC symbols share apertures only for the same glyph and dimensions", () => 
   assert.match(text, /1,1,0\.1524000,0\.3810000,0\.0000000\*/);
 });
 
+test("NC circle vectors depend on diameter, while the letter uses its own grid", () => {
+  const vectors = grid => {
+    const image = createImage({ inchApertureQuantize: true });
+    assert.ok(image.addFlashDrillSymbol(1, 2, 1.143, 0.127, "B", grid));
+    return image.exportRs274x().toString().split("\n").filter(line => line.startsWith("20,"));
+  };
+  const a = vectors(0.000254), b = vectors(0.001);
+  assert.deepEqual(a.slice(0, 36), b.slice(0, 36));
+  assert.notDeepEqual(a.slice(36), b.slice(36));
+  assert.match(a[0], /0\.5715000,0\.0000000,0\.5628132,-0\.0992378,0\*/);
+  assert.match(a[35], /0\.5715000,0\.0000000,0\*/);
+});
+
 test("Cadence obround quantizes the unrotated length independently of its cap centers", () => {
   const v = 0.05 / Math.sqrt(2);
   const draw = (inchApertureQuantize, offset = 0) => {

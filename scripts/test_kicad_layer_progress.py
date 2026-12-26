@@ -84,6 +84,19 @@ class LayerProgress(unittest.TestCase):
             self.assertEqual(summary["project"], summary["hatch"])
             self.assertEqual(summary["project"]["layers"], 2)
 
+    def test_latest_measurement_includes_replaced_board_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.board.update(batch="original", runId="new")
+            path = root / "kicad-max-project-fill-20261222.json"
+            path.write_text(json.dumps(dict(self.batch, latestRun="new", updated="today")))
+            lines = batch_progress(root, root, self.manifest.values(), self.paired,
+                                   lambda path, text: path.write_text(text))
+            summary = json.loads((root / "layer-batches.json").read_text())
+            self.assertEqual(summary["project"]["boards"], ["0001"])
+            self.assertEqual(summary["latestProject"], summary["project"])
+            self.assertIn("本批板号为 0001。", lines)
+
     def test_small_area_change_counted_even_when_board_stays_failed(self):
         for route in ("lite", "v5"):
             self.board["result"][route] = result(.0501, .5)

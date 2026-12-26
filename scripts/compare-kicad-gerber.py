@@ -2,6 +2,7 @@
 """Compare Lite/V5 output with every Gerber layer beside the source KiCad board."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -28,6 +29,8 @@ OUTPUTS = {
 def output_name(function):
     fields = function.split(",")
     if fields[0] == "Copper":
+        if len(fields) < 3:
+            raise ValueError(f"Missing physical layer or side in {function!r}")
         layer, side = fields[1:3]
         if layer.startswith("L") and layer[1:].isdigit():
             index = int(layer[1:])
@@ -102,20 +105,61 @@ def compare(layers, folder, route=""):
     return passed
 
 
-def compare_both(layers, root):
+def layer_label(function):
+    """Translate the validated X2 function to the physical layer in the board report."""
+    kind, *fields = function.split(",")
+    if kind == "Copper":
+        layer, side = fields[:2]
+        if side == "Inr":
+            return f"In{int(layer[1:]) - 1}.Cu"
+        return {"Top": "F.Cu", "Bot": "B.Cu"}[side]
+    if kind == "Profile":
+        return "Edge"
+    return {"Top": "F ", "Bot": "B "}[fields[0]] + {
+        "SolderPaste": "Paste", "SolderMask": "Mask", "Legend": "Silk"
+    }[kind]
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def compare_both(layers, root, results=None):
     # Always check both conversions against the same immutable reference list.
     # An agreement between the two exports is not an acceptance criterion.
     for route in ("lite", "v5"):
         if not (root / route).is_dir():
             raise ValueError(f"Missing export directory {root / route}")
     passed = True
+    measured = {}
+    references = {name: digest(ref) for name, (ref, _) in layers.items()}
     for route in ("lite", "v5"):
-        for name, item in layers.items():
+        rows = []
+        for name, (ref, function) in layers.items():
+            exported = root / route / name
+            row = dict(label=layer_label(function), fileFunction=function, ref=ref.name,
+                       refSha256=references[name], exp=name, ok=False)
+            rows.append(row)
             try:
-                passed &= compare({name: item}, root / route, route + "  ")
+                output_hash = digest(exported) if exported.is_file() else None
+                row.update(exportSha256=output_hash, missingExport=output_hash is None)
+                # Reuse only an actual reference/export comparison of the same two byte streams.
+                key = references[name], output_hash
+                if key not in measured:
+                    measured[key] = significant_area(ref, exported), route
+                area, origin = measured[key]
+                limit = 1.0 if function.split(",")[0] == "Legend" else 0.05
+                row.update(sig=round(area, 4), lim=limit, ok=area < limit, xorSource=origin)
+                print(f"{route}  {'PASS' if row['ok'] else 'FAIL'}  {area:.4f} mm²  {function}  {ref.name}")
             except (KeyError, OSError, ValueError) as error:
-                passed = False
+                row["error"] = str(error)
                 print(f"{route}  ERROR  {name}  {error}", file=sys.stderr)
+        failed = [r["label"] for r in rows if not r["ok"]]
+        passed &= not failed
+        if results is not None:
+            results[route] = {"pass": not failed, "layers": rows, "fails": failed}
+    if any(digest(ref) != references[name] for name, (ref, _) in layers.items()):
+        raise ValueError("Gerber reference changed during comparison")
     return passed
 
 
@@ -124,11 +168,24 @@ def main():
     parser.add_argument("board", type=Path, help="original .kicad_pcb beside Gerber/")
     parser.add_argument("export", type=Path, help="exported Gerber directory or Lite ZIP")
     parser.add_argument("--both", action="store_true", help="check lite/ and v5/ in a dual import directory")
+    parser.add_argument("--report", type=Path, help="write a new dual-route JSON report, including failed layers")
     args = parser.parse_args()
+    if args.report and not args.both:
+        parser.error("--report requires --both")
     try:
         layers = reference_layers(args.board)
         if args.both:
-            return int(not compare_both(layers, args.export))
+            results = {}
+            passed = compare_both(layers, args.export, results)
+            if args.report:
+                record = dict(originalPcb=str(args.board), originalPcbSha256=digest(args.board),
+                              reference=str(args.board.parent / "Gerber"), dpi=DPI,
+                              minimumConnectedPixels=4, limitsMm2Exclusive={"silk": 1, "other": 0.05},
+                              result=results)
+                with args.report.open("x", encoding="utf-8") as stream:
+                    json.dump(record, stream, ensure_ascii=False, indent=2)
+                    stream.write("\n")
+            return int(not passed)
         if args.export.is_dir():
             return int(not compare(layers, args.export))
         # Lite ZIP uses one subdirectory. Copy only known leaf names into a private directory.

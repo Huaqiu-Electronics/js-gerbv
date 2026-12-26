@@ -255,6 +255,16 @@ def batch_progress(work, results, manifest_rows, paired, write, receipt=None):
         if name == "project":
             project = data
         lines += format_batch(title, info, "_dual_work/" + file, data["updated"], False)
+        # A repeated board keeps its original batch. Mark the measurement itself so
+        # replacements appear in the latest run without adding a second board.
+        if name == "project" and data.get("latestRun"):
+            latest = [b for b in data["boards"] if b.get("runId") == data["latestRun"]]
+            if latest:
+                subset = compare_batch(dict(data, boards=latest), sources, paired)
+                summary["latestProject"] = subset
+                lines += format_batch("最近一批工程复验（已计入工程表）", subset,
+                                      "REPORT_Kicad1000_PROJECT.md", data["updated"], False)
+                lines += ["", "本批板号为 " + "、".join(subset["boards"]) + "。"]
         # This is a subset of the latest project runs. Never add its counts twice.
         hatch = [row for row in data["boards"] if row.get("hatchAudit")]
         if name == "project" and hatch:

@@ -172,6 +172,39 @@ test("拒绝铜区旁路数据、断边和零长边", () => {
   assert.throws(() => inspectCopper(p), /零长/);
 });
 
+test("四列铜区轮廓按正式段闭合，保留旧表显式闭合检查", () => {
+  const p = fixture();
+  const before = inspectCopper(p);
+  p.copper_pour_contour[0].is_closed = "0";
+  assert.throws(() => inspectCopper(p), /未闭合/);
+  for (const row of p.copper_pour_contour) {
+    delete row.is_closed;
+    row.seq_no = "0";
+  }
+  assert.deepEqual(inspectCopper(p), before);
+  const last = p.copper_pour_contour.at(-1);
+  last.is_closed = "0";
+  assert.throws(() => inspectCopper(p), /表结构/);
+  delete last.is_closed;
+  const first = p.copper_pour_segment[0];
+  first.x1 = Number(first.x1) - 1;
+  assert.throws(() => inspectCopper(p), /不连续/);
+});
+
+test("铜弧按正式表弧向比较，CPR1 负扫角等价于旧表顺时针", () => {
+  const p = fixture();
+  const arc = p.copper_pour_segment[0];
+  Object.assign(arc, { segment_type: 2, clockwise: "1", cx: 0, cy: 1, radius: 1 });
+  const before = inspectCopper(p);
+  delete arc.clockwise;
+  arc.sweep_angle_deg = "-90";
+  assert.deepEqual(inspectCopper(p), before);
+  arc.sweep_angle_deg = "90";
+  assert.notEqual(inspectCopper(p).sha256, before.sha256);
+  delete arc.sweep_angle_deg;
+  assert.throws(() => inspectCopper(p), /有符号扫角/);
+});
+
 test("普通铜区也要检测 BASE 丢岛，不能只看 ACTUAL", () => {
   const p = fixture();
   const before = inspectCopper(p);

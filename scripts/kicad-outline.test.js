@@ -116,12 +116,20 @@ function makeFont(dir, styleName) {
   outline.lineTo(500, 800);
   outline.lineTo(500, 0);
   outline.close();
+  const hollow = new opentype.Path();
+  hollow.extend(outline);
+  hollow.moveTo(200, 100);
+  hollow.lineTo(400, 100);
+  hollow.lineTo(400, 700);
+  hollow.lineTo(200, 700);
+  hollow.close();
   const font = new opentype.Font({
     familyName: family, styleName, unitsPerEm: 1000, ascender: 900, descender: -100,
     glyphs: [
       new opentype.Glyph({ name: ".notdef", advanceWidth: 600 }),
       new opentype.Glyph({ name: "A", unicode: 65, advanceWidth: 600, path: outline }),
       new opentype.Glyph({ name: "acutecomb", unicode: 0x301, advanceWidth: 0, path: outline }),
+      new opentype.Glyph({ name: "O", unicode: 79, advanceWidth: 600, path: hollow }),
     ],
   });
   const file = path.join(dir, styleName + ".otf");
@@ -192,4 +200,51 @@ test("KiCad missing italic changes the outline once and preserves shaped advance
   assert.deepEqual(plot(regular), normal);
   assert.deepEqual(plot(italic, { italic: true }), plot(italic));
   assert.deepEqual(plot(regular, { italic: true, fontFamily: "Missing" }), normal);
+});
+
+test("KiCad passes only the current hollow glyph to the integer polygon kernel", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-counters-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const calls = [], regions = [];
+  addText({ __drawContour: (points, clear) => regions.push({ points, clear }) }, 10, -20, "AO", {
+    layout: "kicad", fontFile: makeFont(dir, "Regular"), fontFamily: family,
+    height: 1.778, angle: 90, mirrorX: true, ttfHoleFill: "nolpc",
+    kicadGlyphRegions(islands) {
+      calls.push(islands);
+      return [islands[0].outer];
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].length, 1);
+  const [{ outer, holes }] = calls[0];
+  assert.equal(outer.length, 4);
+  assert.deepEqual(holes.map(h => h.length), [4]);
+  assert.deepEqual(regions.map(r => r.clear), [false, false]);
+  assert.deepEqual(regions[1].points.map(({ x, y }) => ({ x, y })), outer);
+});
+
+test("KiCad centers before mirroring and truncates rotated glyphs in board coordinates", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-glyph-nm-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = makeFont(dir, "Regular");
+  const [glyph] = JSON.parse(execFileSync(probe, [file, "A"], { encoding: "utf8" }));
+  const result = [];
+  addText({ __drawContour: pts => result.push(pts) }, 10, -20, "A", {
+    layout: "kicad", fontFile: file, fontFamily: family, height: 1.778,
+    charWidth: 1.524, align: "center", valign: "bottom", angle: 90, mirrorX: true,
+  });
+  assert.equal(result.length, 1);
+  // FONT uses an integer line box. At 1.778 mm the first baseline offset
+  // is 302259 nm. The mirrored advance rotates onto the board Y axis.
+  const half = Math.trunc(glyph.advance * 1524000 / 2);
+  const expected = glyph.contours[0].map(([x, y]) => [
+    Math.trunc(10000000 - (302259 - y * 1778000)) / 1e6,
+    Math.trunc(-20000000 + half - x * 1524000) / 1e6,
+  ]);
+  const actual = result[0].map(p => [p.x, p.y]);
+  assert.deepEqual(actual, expected.slice(0, -1));
 });

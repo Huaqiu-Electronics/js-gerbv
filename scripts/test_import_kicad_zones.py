@@ -341,6 +341,15 @@ class ManufacturingImport(unittest.TestCase):
 
     def test_mask_and_paste_islands_without_a_saved_fill(self):
         source = self.source.replace(b'(25 "Edge.Cuts"', b'(1 "F.Mask" user) (13 "F.Paste" user) (25 "Edge.Cuts"')
+        # A cached footprint island outside the board-level opening must not
+        # be plotted. The board zone below still needs its own native refill.
+        source = source.replace(b'(pad "1"', b"""
+ (zone (net 0) (net_name "") (layer "F.Paste") (tstamp 03030303)
+  (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.15)
+  (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+  (polygon (pts (xy 12 2) (xy 18 2) (xy 18 8) (xy 12 8)))
+  (filled_polygon (layer "F.Paste") (pts (xy 12 2) (xy 18 2) (xy 18 8) (xy 12 8))))
+ (pad "1" """)
         source = source.rstrip()[:-1]
         for key, layer in ((b'01010101', b'F.Mask'), (b'02020202', b'F.Paste')):
             source += b"""
@@ -359,6 +368,7 @@ class ManufacturingImport(unittest.TestCase):
             for name in ("Soldermask_Top.GBR", "Pastemask_Top.GBR"):
                 layer = (out / "lite" / name).read_bytes()
                 self.assertEqual(layer.count(b"G36*"), 1)
+                self.assertNotIn(b"X18000000", layer)
                 self.assertEqual(layer, (out / "v5" / name).read_bytes())
 
     def test_legacy_project_and_repeated_timestamps(self):

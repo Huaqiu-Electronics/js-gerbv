@@ -128,7 +128,9 @@ static void dump_contours(double gscale, double scale1mm) {
             double px = (xs[ci][i] * gscale) * scale1mm / 1e6;
             double py = -((ys[ci][i] * gscale) * scale1mm / 1e6);
             if (i) printf(",");
-            printf("[%.8f,%.8f]", px, py);
+            /* Coordinates are normalized to 1 mm. Preserve the double until
+             * the final glyph scale, placement and integer conversion. */
+            printf("[%.17g,%.17g]", px, py);
         }
         printf("]");
     }
@@ -175,7 +177,7 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
         int next = (int)(cursor + pos[i].x_advance * gscale);
         double advMm = (next - cursor) * scale1mm / 1e6;
         cursor = next;
-        printf("{\"advance\":%.8f,\"contours\":[", advMm);
+        printf("{\"advance\":%.17g,\"contours\":[", advMm);
         dump_contours(gscale, scale1mm);
         printf("]}");
     }
@@ -233,7 +235,7 @@ int main(int argc, char **argv) {
         if (!firstGlyph) printf(",");
         firstGlyph = 0;
         double advMm = ((int)(face->glyph->metrics.horiAdvance * gscale)) * scale1mm / 1e6;
-        printf("\"%u\":{\"advance\":%.8f,\"contours\":[", c, advMm);
+        printf("\"%u\":{\"advance\":%.17g,\"contours\":[", c, advMm);
         dump_contours(gscale, scale1mm);
         printf("]}");
     }
