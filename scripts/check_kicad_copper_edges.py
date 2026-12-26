@@ -18,8 +18,11 @@ def region_edges(data):
     """Only accept the absolute metric, six-decimal, single-contour regions emitted by these plots."""
     if b"%MOMM*%" not in data or not re.search(rb"%FSLAX[34]6Y[34]6\*%", data):
         raise ValueError("expected absolute millimetres at nanometre precision")
-    regions = re.findall(rb"G36\*(.*?)G37\*", data, re.S)
-    if not regions or len(regions) != data.count(b"G36*") or len(regions) != data.count(b"G37*"):
+    # Pin identifiers such as %TO.P,J1,G36*% and comments are not region commands.
+    # Keep a marker so an unsupported block inside a contour still fails validation.
+    commands = re.sub(rb"%[^%]*%|G04[^*]*\*", b"BLOCK*", data)
+    regions = re.findall(rb"G36\*(.*?)G37\*", commands, re.S)
+    if not regions or len(regions) != commands.count(b"G36*") or len(regions) != commands.count(b"G37*"):
         raise ValueError("missing or unbalanced G36 regions")
     edges = Counter()
     for region in regions:
@@ -134,6 +137,13 @@ def ranked_layers(root, boards):
     return sorted(results.items(), key=lambda item: (-max(item[1].values()), item[0]))
 
 
+def reference_delta(reference, actual):
+    """Count directed edges against the physical Gerber, including repeated segments."""
+    common = sum(min(count, reference.get(edge, 0)) for edge, count in actual.items())
+    return dict(missingVsReference=sum(reference.values()) - common,
+                extraVsReference=sum(actual.values()) - common)
+
+
 def cached_diagnosis(root, limit):
     """Compare archived plots. Cache provenance is distinct from a fresh plot of a verified PCB."""
     with (root / "manifest.csv").open(encoding="utf-8-sig", newline="") as stream:
@@ -168,7 +178,11 @@ def cached_diagnosis(root, limit):
             record[tag] = dict(path=str(path.relative_to(root)), sha256=sha256(data).hexdigest(),
                                regions=count, edges=sum(edges.values()),
                                missingVsCached=sum(missing.values()), extraVsCached=sum(extra.values()))
-            if tag in ("lite", "v5"):
+            if tag == "reference":
+                reference = edges
+                record["cachedPlot"].update(reference_delta(reference, base))
+            elif tag in ("lite", "v5"):
+                record[tag].update(reference_delta(reference, edges))
                 record[tag].update(boundary_delta(missing, extra))
                 if tag == "lite":
                     lite = edges

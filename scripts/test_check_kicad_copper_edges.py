@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from scripts.check_kicad_copper_edges import boundary_delta, ranked_layers, region_edges
+from scripts.check_kicad_copper_edges import boundary_delta, ranked_layers, reference_delta, region_edges
 
 
 class RegionEdges(unittest.TestCase):
@@ -15,6 +15,14 @@ class RegionEdges(unittest.TestCase):
         expected = Counter([((0, 0), (1, 0)), ((1, 0), (1, -1)), ((1, -1), (0, 0))])
         for end in (b"G37*", b"X0Y0D01*G37*"):
             self.assertEqual(region_edges(self.header + self.start + end), (1, expected))
+
+    def test_region_codes_in_pin_names_and_comments_are_not_commands(self):
+        drawing = self.header + self.start + b"G37*"
+        metadata = b"%TO.P,J1,G36*%\r\nG04 pin G37*\n%TO.P,J1,G37*%\n"
+        self.assertEqual(region_edges(self.header + metadata + self.start + b"G37*"),
+                         region_edges(drawing))
+        with self.assertRaises(ValueError):
+            region_edges(self.header + self.start + b"%TO.P,J1,G37*%")
 
     def test_bridge_direction_and_multiplicity(self):
         shape = self.start + b"G01X1Y0D01*X0Y1D01*G37*"
@@ -28,6 +36,13 @@ class RegionEdges(unittest.TestCase):
         a, b = (5, 1), (1, 8)
         self.assertEqual(boundary_delta(Counter([(a, b)]), Counter([(b, a)])),
                          dict(missingUndirected=0, extraUndirected=0, sameSignedBoundary=False))
+
+    def test_reference_counts_each_direction_and_duplicate_even_when_exports_match(self):
+        a, b = (5, 1), (1, 8)
+        reference = Counter([(a, b), (a, b)])
+        plot = Counter([(a, b), (b, a), (b, a)])
+        self.assertEqual(reference_delta(reference, plot), dict(missingVsReference=1, extraVsReference=2))
+        self.assertEqual(reference_delta(plot, plot), dict(missingVsReference=0, extraVsReference=0))
 
     def test_bridge_and_collinear_split_cancel_but_one_nm_kink_does_not(self):
         a, b, c, h = (0, 4), (2, 2), (4, 0), (1, 2)

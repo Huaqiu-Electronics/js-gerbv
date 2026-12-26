@@ -117,6 +117,28 @@ static int cubic(const FT_Vector *c1, const FT_Vector *c2, const FT_Vector *p, v
     return 0;
 }
 
+/* OUTLINE_DECOMPOSER::winding runs on FreeType coordinates before the Y flip.
+ * Classify each component before mirroring, translating or rounding the glyph. */
+static void dump_fills(FT_Outline *outline) {
+    FT_Orientation orientation = FT_Outline_Get_Orientation(outline);
+    int first = 1;
+    printf(",\"filled\":[");
+    for (int c = 0; c <= nc; c++) {
+        if (np[c] < 2) continue;
+        double sum = 0;
+        for (int i = 0; i < np[c]; i++) {
+            int j = (i + 1) % np[c];
+            sum += (xs[c][j] - xs[c][i]) * (ys[c][j] + ys[c][i]);
+        }
+        int filled = (orientation == FT_ORIENTATION_TRUETYPE && sum > 0) ||
+                     (orientation == FT_ORIENTATION_POSTSCRIPT && sum < 0);
+        if (!first) printf(",");
+        printf("%s", filled ? "true" : "false");
+        first = 0;
+    }
+    printf("]");
+}
+
 static void dump_contours(double gscale, double scale1mm) {
     int firstContour = 1;
     for (int ci = 0; ci <= nc; ci++) {
@@ -179,7 +201,9 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
         cursor = next;
         printf("{\"advance\":%.17g,\"contours\":[", advMm);
         dump_contours(gscale, scale1mm);
-        printf("]}");
+        printf("]");
+        dump_fills(&face->glyph->outline);
+        printf("}");
     }
     printf("]\n");
     hb_buffer_destroy(buf);
@@ -237,7 +261,9 @@ int main(int argc, char **argv) {
         double advMm = ((int)(face->glyph->metrics.horiAdvance * gscale)) * scale1mm / 1e6;
         printf("\"%u\":{\"advance\":%.17g,\"contours\":[", c, advMm);
         dump_contours(gscale, scale1mm);
-        printf("]}");
+        printf("]");
+        dump_fills(&face->glyph->outline);
+        printf("}");
     }
     printf("}\n");
     FT_Done_Face(face);

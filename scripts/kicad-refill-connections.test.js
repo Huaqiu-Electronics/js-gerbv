@@ -10,7 +10,8 @@ const { inspectCopper } = require("./check-kicad-copper");
 
 // 异网走线贯穿铜区，左右两岛分别有通孔和贴片。旧缓存故意只有一个小岛。
 // 相同的有效连接可以由区规则、封装继承或单焊盘覆盖给出。
-function contacts(x, id, mode, footprint = "", through = "", smd = "", layers = '(layer "F.Cu")') {
+function contacts(x, id, mode, footprint = "", through = "", smd = "",
+  { layers = '(layer "F.Cu")', islandMode = 1 } = {}) {
   return `(footprint "Contacts" (layer "F.Cu") (at ${x + 6} 6) ${footprint}
       (pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 0.8)
         (layers "*.Cu" "*.Mask") (net 1 "GND") ${through})
@@ -19,7 +20,7 @@ function contacts(x, id, mode, footprint = "", through = "", smd = "", layers = 
     (zone (net 1) (net_name "GND") ${layers}
       (uuid "${id}") (hatch edge 0.5)
       (connect_pads ${mode} (clearance 0.2)) (min_thickness 0.15)
-      (fill yes (thermal_gap 0.4) (thermal_bridge_width 0.3) (island_removal_mode 1))
+      (fill yes (thermal_gap 0.4) (thermal_bridge_width 0.3) (island_removal_mode ${islandMode}))
       (polygon (pts (xy ${x + 2} 2) (xy ${x + 22} 2) (xy ${x + 22} 10) (xy ${x + 2} 10)))
       (filled_polygon (layer "F.Cu") (pts (xy ${x + 3} 3) (xy ${x + 4} 3) (xy ${x + 4} 4) (xy ${x + 3} 4))))`;
 }
@@ -87,6 +88,45 @@ test("显式重铺按通孔和贴片的有效连接成面，重开两路工程�
   assert.deepEqual(convert("smd", board("yes", "(zone_connect 1)", "", "(zone_connect 2)")), mixed);
 });
 
+test("禁连贴片一侧的孤岛按导入时的移除规则处理，覆盖为热连后恢复双岛", integration, t => {
+  const run = importer(t);
+  function convert(name, mode, smd, islandMode, regions) {
+    const source = board(mode, "", "(zone_connect 1)", smd, { islandMode });
+    const routes = run(name, source, (project, route, out) => {
+      const audit = inspectCopper(project);
+      assert.deepEqual([audit.pours, audit.baseRegions, audit.actual, audit.regions],
+        [1, 1, 1, regions], name + " " + route);
+      if (regions === 1) {
+        // 夹具中分隔走线在 x = 12 mm。检查实际保留的是通孔一侧，排除删错岛。
+        const actual = project.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL");
+        const island = project.rows("copper_pour_region").find(r => r.geometry_id === actual.id);
+        const contours = new Set(project.rows("copper_pour_contour")
+          .filter(c => c.region_id === island.id).map(c => c.id));
+        const edges = project.rows("copper_pour_segment").filter(s => contours.has(s.contour_id));
+        assert.ok(edges.length && edges.every(s => s.x1 < 12_000_000 && s.x2 < 12_000_000));
+      }
+      return {
+        geometry: audit.netGeometrySha256,
+        copper: fs.readFileSync(path.join(out, route, "CopperTop.GTL"), "utf8"),
+      };
+    });
+    assert.equal(routes[0].geometry, routes[1].geometry);
+    return routes;
+  }
+
+  // 左侧通孔始终热连。只有右侧贴片禁连时，右岛才失去连接。
+  const keep = convert("keep", "no", "", 1, 2);
+  const remove = convert("remove", "no", "", 0, 1);
+  assert.deepEqual(convert("pad-none", "", "(zone_connect 0)", 0, 1), remove);
+  const restored = convert("pad-thermal", "no", "(zone_connect 1)", 0, 2);
+  assert.deepEqual(restored, convert("thermal", "", "", 1, 2));
+  for (const route of [0, 1]) {
+    for (const key of ["geometry", "copper"]) {
+      assert.equal(new Set([keep, remove, restored].map(pair => pair[route][key])).size, 3);
+    }
+  }
+});
+
 // 按正式外键取单个铜区的整棵几何树，保留 BASE 和 ACTUAL 的对应关系。
 // 不依赖数据库分配的行号、区顺序或岛顺序，也不按坐标反推归属。
 function zoneAudits(project) {
@@ -134,7 +174,7 @@ test("同一双面铜区按层分岛，仅通孔热连时底层不受顶层贴�
   const run = importer(t);
   function convert(name, mode, smd = "") {
     // 只有顶层有贯穿铜区的异网走线和贴片，底层只有通孔。
-    const source = board(mode, "", "", smd, '(layers "F&B.Cu")');
+    const source = board(mode, "", "", smd, { layers: '(layers "F&B.Cu")' });
     const routes = run(name, source, (project, route, out) => {
       const zones = zoneAudits(project).sort((a, b) => a.layer - b.layer);
       assert.deepEqual(zones.map(z => [z.layer, z.audit.regions]), [[0, 2], [1, 1]]);

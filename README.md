@@ -454,7 +454,11 @@ python3 scripts/check_kicad_copper_edges.py "$root" \
 
 归档复核可运行 `python3 scripts/check_kicad_copper_edges.py "$root" --cached-top 100`。按主表各板层两路显著差的较大值取前 100 层，分别比较归档输出、同目录 Gerber 和 `_kplot_cache`。输出中 `missingVsCached` 与 `extraVsCached` 记录相对缓存缺失和多出的有向边数。缓存只供诊断，缺少缓存或遇到不支持的区域命令时会报错。
 
-`sameDirectedEdges` 直接核对两路的有向边和重数。每路另对直绘缓存计算 `missingUndirected`、`extraUndirected` 和 `sameSignedBoundary`。前两项只忽略端点顺序。后一项按整数方向和叉积区分直线，沿每条直线累计带符号的起止事件，往返切口和共线分段可精确抵消。这些字段不参与评分，也不判断焊盘、走线或不同极性的叠加效果。
+优先看 `lite`、`v5` 下的 `missingVsReference` 和 `extraVsReference`。它们分别统计与同目录物理层 Gerber 相比缺失和多出的 G36 有向边，包括重复边。`cachedPlot` 下的同名字段可定位原板直绘就存在的差异。`sameDirectedEdges` 只核对 Lite 与 V5 彼此的有向边和重数。每路另对直绘缓存计算 `missingUndirected`、`extraUndirected` 和 `sameSignedBoundary`。前两项只忽略端点顺序。后一项按整数方向和叉积区分直线，沿每条直线累计带符号的起止事件，往返切口和共线分段可精确抵消。这些字段不参与评分，也不判断焊盘、走线或不同极性的叠加效果。
+
+KiCad 的直线填充铜图形（`fp_poly`、`gr_poly`）在两路导入时按单个对象处理。在 KiCad 板坐标系以整数纳米求非零绕数并集，逐岛写入 `area_figure`，外环和直属孔共享面 ID，孔内岛另建面。导出时只串接正式段，按所属外环向左切孔，避免局部孔清除相邻铜图形。板级直角实心铜矩形按 KiCad 的 `PCB_SHAPE::Normalize` 规范起止角。封装实心直角铜矩形先转换到板坐标，旋转角为 90° 的整数倍时从左上角向右出边，其他角度按单个多边形成面。圆角弧段和已保存的 `filled_polygon` 保留各自的导入流程。两路导入都区分板级制造区与封装禁布区，后者直接保留板坐标、层和用途。封装内普通区的缓存岛不作为独立铜面、阻焊或锡膏开窗输出。验证 V5 时应显式构建 `BuiltinKicadImportPlugin`，核对应用加载的插件与构建产物是否相同，再重新打开 HQPCBX 核对岛孔归属。
+
+[前 500 个直导铜层的逐边核对](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/timed-cu-fprect-20261226/top500.json)覆盖 234 板。运行 `--cached-top 500` 可按当前主表复核。检查器区分 Gerber 扩展属性、注释和成面命令，避免把引脚名 `G36` 或 `G37` 算作区域起止。实测成绩见[16 板复跑说明](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#fp-rect-20261226)。
 
 [大铜差第十批](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_CU10.md)按原板单层最大差排序。复验同一工程时，在累计表中替换旧测量，并保留原批次归属。主表的“最近一批工程复验”按测量记录的 `runId` 汇总，不重复增加工程数。
 
@@ -608,6 +612,8 @@ node --test scripts/kicad-outline.test.js
 KiCad 请求斜体而匹配的字体族缺少该样式时，探针在 HarfBuzz 排版后使用 KiCad 的 12° FreeType 矩阵。字形轮廓改变，字距保持不变。已匹配的斜体字面不再倾斜。验证时以原板同目录的 Gerber 为准，局部原生出图仅用于定位差异。
 
 轮廓文字在制表符处分段排版，按 KiCad 的四空格制表位推进。与 KiCad 10 的 `OUTLINE_FONT::GetTextAsGlyphs` 一致，逐个绘制 HarfBuzz 返回的字形，同一字符簇内的附加符号也参与绘制。每步将 `x_advance` 加到整数游标，`x_offset` 不参与游标推进。TrueType 二次曲线按 KiCad 的抛物线积分分段方法及默认 `FontErrorSize=2` 计算采样位置。
+
+KiCad 字形探针在镜像、旋转和取整前，按 FreeType 原轮廓方向和各闭环绕向标记实心笔画。孔归入包含首顶点的第一个外环，无归属的轮廓独立保留。这样交叠的同向笔画仍是独立实心轮廓。修改探针源码后请重新编译，再构建 Lite。
 
 不同 FreeType、HarfBuzz 版本可能影响轮廓和字距。macOS 上复现 KiCad 10.0.7 的出图环境时，可用下列命令改为链接该应用随附的动态库。生成的程序依赖该安装路径。修改探针后重新编译并构建使用它的 Lite 运行包。
 

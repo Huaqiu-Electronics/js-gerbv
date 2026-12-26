@@ -391,9 +391,17 @@ function wrapPolyline(native, imageHandle, x0, y0, width) {
  * @param {object} native
  * @param {unknown} handle
  * @param {{ name?: string, zIndex?: number, color?: string|{r,g,b,a} }} [layerOpts]
+ * @param {object} [imageOpts]
  */
-function wrapImage(native, handle, layerOpts) {
+function wrapImage(native, handle, layerOpts, imageOpts = {}) {
   const opts = layerOpts || {};
+  const textFilm = imageOpts.inchApertureQuantize &&
+    ["mm", "metric"].includes(String(imageOpts.unit ?? "mm").toLowerCase())
+    ? {
+        x: Number.isFinite(imageOpts.originX) ? imageOpts.originX : 0,
+        y: Number.isFinite(imageOpts.originY) ? imageOpts.originY : 0,
+      }
+    : null;
   let zIndex = typeof opts.zIndex === "number" ? opts.zIndex : 0;
   if (opts.color != null) native.setLayerColor(handle, opts.color);
 
@@ -676,7 +684,7 @@ function wrapImage(native, handle, layerOpts) {
      * }} [textOpts]  fontFile:"system"/路径；非 ASCII 可省略并自动系统字体；ASCII 默认 Hershey
      */
     addText(x, y, text, textOpts) {
-      return drawText(img, x, y, text, textOpts);
+      return drawText(img, x, y, text, textOpts, textFilm);
     },
     /**
      * 外环 DARK + 多孔 CLEAR，直接写 RS-274X（不经 nets）。
@@ -756,7 +764,7 @@ function wrapDocument(native, docOpts) {
         name: lo.name,
         color: lo.color,
         zIndex: z,
-      });
+      }, base);
       layers.push(layer);
       return layer;
     },
@@ -790,7 +798,7 @@ module.exports = {
    * @param {{ unit?: 'inch'|'mm'|'in', precision?: number }} [opts]
    */
   createImage(opts) {
-    return wrapImage(native, native.createImage(opts || {}));
+    return wrapImage(native, native.createImage(opts || {}), undefined, opts || {});
   },
   /**
    * 多图层文档：createLayer + exportPng（zIndex 控制叠加顺序）。

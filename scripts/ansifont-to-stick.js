@@ -76,14 +76,12 @@ function parseAnsifont(raw) {
     const strokes = [];
     /** @type {number[]} */
     let cur = null;
-    const sx = CAP / width;
-    const sy = CAP / height;
-    const toH = (ax, ay) => {
-      const fx = +(ax * sx).toFixed(4);
-      // ansi Y up → hershey Y down (0 at cap top)
-      const fy = +(((height - ay) * sy)).toFixed(4);
-      return [fx, fy];
-    };
+    // Preserve the source ratios until placement on the board grid. Rounding
+    // in 21-unit glyph space can move a placed vertex across a grid boundary.
+    const toH = (ax, ay) => [
+      (ax * CAP) / width,
+      ((height - ay) * CAP) / height,
+    ];
 
     for (let c = 0; c < nCmd; c++) {
       const cmdLine = lines[i++];
@@ -113,7 +111,7 @@ function parseAnsifont(raw) {
   // Ensure space
   if (!glyphs[" "]) glyphs[" "] = { o: CAP, s: [] };
 
-  const descent = +((descender * CAP) / height).toFixed(4);
+  const descent = (descender * CAP) / height;
   return {
     name: "allegro-stick",
     capHeight: CAP,

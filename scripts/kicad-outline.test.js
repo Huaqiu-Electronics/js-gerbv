@@ -123,6 +123,15 @@ function makeFont(dir, styleName) {
   hollow.lineTo(400, 700);
   hollow.lineTo(200, 700);
   hollow.close();
+  // Two solid strokes intersect. The first point of the horizontal stroke
+  // is inside the other stroke, but its winding is the same.
+  const cross = new opentype.Path();
+  cross.extend(outline);
+  cross.moveTo(300, 300);
+  cross.lineTo(300, 400);
+  cross.lineTo(580, 400);
+  cross.lineTo(580, 300);
+  cross.close();
   const font = new opentype.Font({
     familyName: family, styleName, unitsPerEm: 1000, ascender: 900, descender: -100,
     glyphs: [
@@ -130,6 +139,7 @@ function makeFont(dir, styleName) {
       new opentype.Glyph({ name: "A", unicode: 65, advanceWidth: 600, path: outline }),
       new opentype.Glyph({ name: "acutecomb", unicode: 0x301, advanceWidth: 0, path: outline }),
       new opentype.Glyph({ name: "O", unicode: 79, advanceWidth: 600, path: hollow }),
+      new opentype.Glyph({ name: "T", unicode: 84, advanceWidth: 600, path: cross }),
     ],
   });
   const file = path.join(dir, styleName + ".otf");
@@ -200,6 +210,25 @@ test("KiCad missing italic changes the outline once and preserves shaped advance
   assert.deepEqual(plot(regular), normal);
   assert.deepEqual(plot(italic, { italic: true }), plot(italic));
   assert.deepEqual(plot(regular, { italic: true, fontFamily: "Missing" }), normal);
+});
+
+test("KiCad preserves intersecting solid contours through mirror and rotation", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-strokes-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = makeFont(dir, "Regular");
+  const [cross, counter] = JSON.parse(execFileSync(probe, [fontFile, "TO"], { encoding: "utf8" }));
+  assert.deepEqual(cross.filled, [true, true]);
+  assert.deepEqual(counter.filled, [true, false]);
+  for (const mirrorX of [false, true]) {
+    const regions = [];
+    addText({ __drawContour: (points, clear) => regions.push({ points, clear }) }, 10, -20, "T", {
+      layout: "kicad", fontFile, fontFamily: family, height: 1.778, angle: 90, mirrorX,
+      ttfHoleFill: "nolpc", kicadGlyphRegions() { assert.fail("solid strokes are not counters"); },
+    });
+    assert.deepEqual(regions.map(r => [r.points.length, r.clear]), [[4, false], [4, false]]);
+  }
 });
 
 test("KiCad passes only the current hollow glyph to the integer polygon kernel", {
