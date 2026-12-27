@@ -242,11 +242,21 @@ test("首空行参与基线定位，镜像不颠倒行序，末尾只去一个�
     const hqpcbxPath = path.join(dir, route + ".hqpcbx");
     if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
     else execFileSync(process.env.HQPCB_CLI, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
-    const rows = loadProject(hqpcbxPath).rows("graphic_label");
-    // 1 mm Newstroke 的行距为 1.609944 mm，空行占位但不生成标签。
-    const anchors = rows.map(r => [r.text, +r.origin_x_mm, +r.origin_y_mm]).sort();
+    const project = loadProject(hqpcbxPath);
+    const rows = project.rows("graphic_label");
+    // 1 mm Newstroke 的行距为 1.609944 mm。空文本块可保留编辑信息，
+    // 有墨行的基线不受占位标签影响，空块本身不得产生制造图元。
+    const anchors = rows.filter(r => r.text).map(r => [r.text, +r.origin_x_mm, +r.origin_y_mm]).sort();
     assert.deepEqual(anchors, [["A", 4000000, -8804972], ["B", 4000000, -9609944],
       ["C", 3195028, -8000000]], route);
+    for (const row of rows.filter(r => !r.text)) {
+      assert.equal(JSON.parse(row.properties_json).kicadBlock.text, "\n");
+      assert.deepEqual([+row.origin_x_mm, +row.origin_y_mm], [4000000, -8000000]);
+    }
+    const { projectToGerberFiles } = require(path.join(dist, "src/export/toGerbv"));
+    const visible = { rows: name => name === "graphic_label"
+      ? rows.filter(r => r.text) : project.rows(name) };
+    assert.deepEqual(projectToGerberFiles(project).files, projectToGerberFiles(visible).files);
   }
 });
 

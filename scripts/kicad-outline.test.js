@@ -244,6 +244,54 @@ test("KiCad missing italic changes the outline once and preserves shaped advance
   assert.deepEqual(plot(regular, { italic: true, fontFamily: "Missing" }), normal);
 });
 
+test("KiCad knockout hull rotates integer world vertices without losing a nanometre", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-knockout-iu-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = makeFont(dir, "Regular");
+  const round = v => v < 0 ? Math.ceil(v - 0.5) : Math.floor(v + 0.5);
+  const rotate = ([x, y], angle) => {
+    const a = angle * Math.PI / 180;
+    return [round(x * Math.cos(a) - y * Math.sin(a)), round(x * Math.sin(a) + y * Math.cos(a))];
+  };
+  for (const [x, y] of [[101.95, -82.9], [-101.95, 82.9]]) {
+    for (const angle of [0, 45, 90, 180, 270]) {
+      for (const mirrorX of [false, true]) {
+        const origin = [Math.round(x * 1e6), Math.round(y * 1e6)];
+        const options = { layout: "kicad", fontFile, fontFamily: family,
+          height: 1.778, charWidth: 1.778, strokeWidth: 0.15, angle, mirrorX, ttfHoleFill: "nolpc" };
+        const glyph = [], inverted = [];
+        addText({ __drawContour: r => glyph.push(r) }, x, y, "A", options);
+        addText({ __drawContour: r => inverted.push(r) }, x, y, "A", { ...options, inverted: true });
+        // Native buildBoundingHull rotates the rendered integer glyphs about
+        // GetDrawPos, expands their integer bbox and rotates its corners back.
+        const local = glyph.flat().map(p => rotate(
+          [Math.round(p.x * 1e6) - origin[0], Math.round(p.y * 1e6) - origin[1]], -angle));
+        const margin = round(1.778e6 / 9);
+        const left = Math.min(...local.map(p => p[0])) - margin;
+        const right = Math.max(...local.map(p => p[0])) + margin;
+        const bottom = Math.min(...local.map(p => p[1])) - margin;
+        const top = Math.max(...local.map(p => p[1])) + margin;
+        const vertices = new Set(inverted.flat().map(p =>
+          Math.round(p.x * 1e6) + "," + Math.round(p.y * 1e6)));
+        for (const region of inverted) {
+          const points = region.map(p => [BigInt(Math.round(p.x * 1e6)), BigInt(Math.round(p.y * 1e6))]);
+          const area = points.reduce((sum, p, i) => {
+            const q = points[(i + 1) % points.length];
+            return sum + p[0] * q[1] - p[1] * q[0];
+          }, 0n);
+          assert.ok(area < 0n, "native dark text regions retain their board-coordinate outer winding");
+        }
+        for (const corner of [[left,bottom],[right,bottom],[right,top],[left,top]]) {
+          const p = rotate(corner, angle).map((v, i) => v + origin[i]);
+          assert.ok(vertices.has(p.join(",")), JSON.stringify({ x, y, angle, mirrorX, corner: p }));
+        }
+      }
+    }
+  }
+});
+
 test("KiCad preserves intersecting solid contours through mirror and rotation", {
   skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
 }, t => {

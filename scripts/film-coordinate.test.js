@@ -34,6 +34,23 @@ test("Allegro N keeps the original ANSI cell ratio through board-grid rounding",
   assert.equal(lines[2][2], stem);
 });
 
+test("Allegro centres an odd span before the glyph strokes and mirror", () => {
+  const grid = 0.000254;
+  for (const mirrorX of [false, true]) {
+    const lines = [];
+    addText({ addLine: (...s) => lines.push(s) }, 0, 0, "44", {
+      layout: "allegro", strokeFont: "allegro", strokeGridMm: grid,
+      height: 0.635, charWidth: 2500 * grid, fixedAdvance: 2501 * grid,
+      align: "center", strokeWidth: 0.127, mirrorX,
+    });
+    // Span 5001 gives a left origin at -2501. The stem of 4 is
+    // 1750 grid units into its cell, on both sides of the anchor.
+    const sign = mirrorX ? -1 : 1;
+    assert.equal(lines[0][0], sign * -751 * grid);
+    assert.equal(lines[3][0], sign * 1750 * grid);
+  }
+});
+
 test("Allegro film converts mils to inches before rounding half words to even", () => {
   const grid = 0.00000254;
   const settings = { precision: 6, inchApertureQuantize: true };

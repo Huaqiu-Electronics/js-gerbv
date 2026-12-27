@@ -460,6 +460,8 @@ KiCad 的直线填充铜图形（`fp_poly`、`gr_poly`）在两路导入时按�
 
 [前 500 个直导铜层的逐边核对](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/timed-cu-fprect-20261226/top500.json)覆盖 234 板。运行 `--cached-top 500` 可按当前主表复核。检查器区分 Gerber 扩展属性、注释和成面命令，避免把引脚名 `G36` 或 `G37` 算作区域起止。实测成绩见[16 板复跑说明](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#fp-rect-20261226)。
 
+KiCad 轮廓字体阴文以整数纳米坐标旋转，按 KiROUND 构造包围框，并用整数有向面积恢复 Gerber 外环绕向。该规则只作用于 KiCad。两路输出仍按原板同目录 Gerber 验收，见[阴文几何修复与隔离复测](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#knockout-iu-20261226)。
+
 [后续大铜差复测](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#cu-next-20261226)记录当前生产构建的双路实测及逐层增减，原板直导成绩与工程复验成绩各自保留。
 
 [大铜差第十批](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_CU10.md)按原板单层最大差排序。复验同一工程时，在累计表中替换旧测量，并保留原批次归属。主表的“最近一批工程复验”按测量记录的 `runId` 汇总，不重复增加工程数。
