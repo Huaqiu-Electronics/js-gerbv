@@ -263,7 +263,7 @@ function wrapHole(cmds) {
  * @param {unknown} imageHandle
  * @param {object[]} seedOuter 至少含起点
  */
-function wrapRegion(native, imageHandle, seedOuter) {
+function wrapRegion(native, imageHandle, seedOuter, clear) {
   const { fillWithHolesNoLpc } = require("./lib/fill-holes.js");
   const outerCmds = seedOuter.slice();
   /** @type {object[][]} */
@@ -304,7 +304,7 @@ function wrapRegion(native, imageHandle, seedOuter) {
         fillWithHolesNoLpc(draw, outerCmds, holes, null, drawClearContours);
         return;
       }
-      replayContour(native, imageHandle, outerCmds, false);
+      replayContour(native, imageHandle, outerCmds, !!clear);
     },
   });
   return region;
@@ -318,7 +318,7 @@ function wrapRegion(native, imageHandle, seedOuter) {
  * @param {number} y0
  * @param {number} width
  */
-function wrapPolyline(native, imageHandle, x0, y0, width) {
+function wrapPolyline(native, imageHandle, x0, y0, width, clear) {
   let curX = x0;
   let curY = y0;
   let finished = false;
@@ -328,14 +328,14 @@ function wrapPolyline(native, imageHandle, x0, y0, width) {
   const pl = {
     addPolylineLine(x, y) {
       ensureOpen("addPolylineLine");
-      native.addLine(imageHandle, curX, curY, x, y, width);
+      native.addLine(imageHandle, curX, curY, x, y, width, !!clear);
       curX = x;
       curY = y;
       return pl;
     },
     addPolylineArc(cx, cy, x, y, clockwise) {
       ensureOpen("addPolylineArc");
-      native.addArc(imageHandle, cx, cy, curX, curY, x, y, width, !!clockwise);
+      native.addArc(imageHandle, cx, cy, curX, curY, x, y, width, !!clockwise, !!clear);
       curX = x;
       curY = y;
       return pl;
@@ -374,7 +374,7 @@ function wrapPolyline(native, imageHandle, x0, y0, width) {
       ensureOpen("addPolylineSpline");
       const samples = sampleSplineFrom(curX, curY, points, opts);
       for (const p of samples) {
-        native.addLine(imageHandle, curX, curY, p.x, p.y, width);
+        native.addLine(imageHandle, curX, curY, p.x, p.y, width, !!clear);
         curX = p.x;
         curY = p.y;
       }
@@ -470,8 +470,8 @@ function wrapImage(native, handle, layerOpts, imageOpts = {}) {
       native.addLine(handle, x1, y1, x2, y2, width, !!clear);
       return img;
     },
-    addArc(cx, cy, x1, y1, x2, y2, width, clockwise) {
-      native.addArc(handle, cx, cy, x1, y1, x2, y2, width, !!clockwise);
+    addArc(cx, cy, x1, y1, x2, y2, width, clockwise, clear) {
+      native.addArc(handle, cx, cy, x1, y1, x2, y2, width, !!clockwise, !!clear);
       return img;
     },
     addBezier2(x1, y1, c1x, c1y, x2, y2, width) {
@@ -658,17 +658,17 @@ function wrapImage(native, handle, layerOpts, imageOpts = {}) {
       return img;
     },
     /** @param {number} x @param {number} y */
-    createPolygon(x, y) {
+    createPolygon(x, y, clear) {
       requireXY("createPolygon", x, y);
-      return wrapRegion(native, handle, [{ t: "L", x, y }]);
+      return wrapRegion(native, handle, [{ t: "L", x, y }], !!clear);
     },
     /** @param {number} x @param {number} y @param {number} width */
-    createPolyline(x, y, width) {
+    createPolyline(x, y, width, clear) {
       requireXY("createPolyline", x, y);
       if (typeof width !== "number" || !(width > 0)) {
         throw new Error("createPolyline(x, y, width) requires positive width");
       }
-      return wrapPolyline(native, handle, x, y, width);
+      return wrapPolyline(native, handle, x, y, width, !!clear);
     },
     /**
      * 矢量文字（Hershey Futural 描边 → 线段）。支持 \\n 多行。
@@ -817,8 +817,8 @@ module.exports = {
   addLine(image, x1, y1, x2, y2, width) {
     native.addLine(unwrap(image), x1, y1, x2, y2, width);
   },
-  addArc(image, cx, cy, x1, y1, x2, y2, width, clockwise) {
-    native.addArc(unwrap(image), cx, cy, x1, y1, x2, y2, width, !!clockwise);
+  addArc(image, cx, cy, x1, y1, x2, y2, width, clockwise, clear) {
+    native.addArc(unwrap(image), cx, cy, x1, y1, x2, y2, width, !!clockwise, !!clear);
   },
   addBezier2(image, x1, y1, c1x, c1y, x2, y2, width) {
     native.addBezier2(unwrap(image), x1, y1, c1x, c1y, x2, y2, width);
