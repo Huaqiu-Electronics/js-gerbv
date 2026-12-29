@@ -11,10 +11,69 @@ import tempfile
 import unittest
 import warnings
 from zipfile import ZipFile
+from unittest.mock import patch
 
 
-def archive_project(*args):
-    return runpy.run_path(str(Path(__file__).with_name("import-kicad-zones.py")))["archive_project"](*args)
+def archive_project(*args, **kwargs):
+    return runpy.run_path(str(Path(__file__).with_name("import-kicad-zones.py")))["archive_project"](*args, **kwargs)
+
+
+class RefillPair(unittest.TestCase):
+    def setUp(self):
+        self.check = runpy.run_path(str(Path(__file__).with_name("import-kicad-zones.py")))["verify_refill_pair"]
+        self.board = b".kicad_pcb SHA-256 " + b"a" * 64 + b"\n"
+        self.project = b".kicad_pro SHA-256 " + b"b" * 64 + b"\n"
+        self.rules = b".kicad_dru SHA-256 " + b"c" * 64 + b"\n"
+        self.filled = b"Filled PCB SHA-256 " + b"d" * 64 + b"\n"
+        self.route = self.board + self.project + self.rules + self.filled
+
+    def test_each_refill_must_use_the_requested_plot_date(self):
+        day = "2024-02-29"
+        dated = self.route.replace(self.filled, b"KiCad plot date 2024-02-29\n" + self.filled)
+        self.check(dated * 2, day)
+        for log in (dated + self.route, dated * 2 + b"KiCad plot date 2024-02-29\n",
+                    dated + dated.replace(b"02-29", b"02-28")):
+            with self.assertRaises(ValueError):
+                self.check(log, day)
+        with self.assertRaisesRegex(ValueError, "plot date"):
+            self.check(dated * 2)
+
+    def test_matching_inputs_allow_legacy_project_and_optional_rules(self):
+        self.check(self.route + b"KiCad diagnostics\r\n" + self.route.replace(b"\n", b"\r\n"))
+        legacy = self.board + self.project.replace(b".kicad_pro", b".pro") + self.filled
+        self.check(legacy * 2)
+
+    def test_changed_fill_or_input_is_not_a_pair(self):
+        for entry in (self.board, self.project, self.rules, self.filled):
+            with self.subTest(entry=entry):
+                changed = entry[:-2] + b"0\n"
+                with self.assertRaisesRegex(ValueError, "digests differ"):
+                    self.check(self.route + self.route.replace(entry, changed))
+        with self.assertRaisesRegex(ValueError, "digests differ"):
+            self.check(self.route + self.route.replace(self.rules, b""))
+
+    def test_incomplete_duplicate_and_malformed_digests(self):
+        for bad in (b"", self.route, self.route * 3, self.board + self.route * 2,
+                    (self.board + self.filled) * 2, self.route + self.route[:-3],
+                    self.route * 2 + self.board):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.check(bad)
+
+    def test_successful_exports_with_different_fills_are_not_published(self):
+        module = runpy.run_path(str(Path(__file__).with_name("import-kicad-zones.py")))
+        mismatch = self.route + self.route.replace(self.filled, self.filled[:-2] + b"0\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "published"
+            board = Path(tmp) / "board.kicad_pcb"
+            board.write_bytes(b"source")
+            argv = ["import-kicad-zones.py", str(board), str(output)]
+            successful = subprocess.CompletedProcess([], 0, stderr=mismatch)
+            with patch("sys.argv", argv), patch("sys.stderr") as err, \
+                    patch("subprocess.run", return_value=successful), self.assertRaises(SystemExit) as exit_code:
+                module["main"]()
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn("digests differ for Filled PCB", str(err.write.call_args_list))
+            self.assertFalse(output.exists())
 
 
 class ProjectArchive(unittest.TestCase):
@@ -28,6 +87,28 @@ class ProjectArchive(unittest.TestCase):
                 board.with_suffix(suffix).write_bytes(b"settings")
                 with self.assertRaisesRegex(ValueError, "cannot ignore"):
                     create(board, root / "private", "unused-python")
+
+    def test_standalone_archive_requires_one_exact_unaccompanied_board(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "isolated"
+            folder.mkdir()
+            board = root / "local.kicad_pcb"
+            board.write_bytes(b"source")
+            archive = root / "unit.zip"
+            entry = "factory/part.kicad_pcb"
+            location = f"{archive}!/{entry}"
+            for extra in ("part.kicad_pro", "part.pro", "part.kicad_dru",
+                          "kicad-source/part.sources.json", "part.kicad_pcb", None):
+                with self.subTest(extra=extra), warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message="Duplicate name")
+                    with ZipFile(archive, "w") as z:
+                        z.writestr(entry, b"source" if extra else b"different")
+                        if extra:
+                            z.writestr("factory/" + extra, b"settings")
+                    with self.assertRaisesRegex(ValueError, "Cannot ignore|duplicate PCB|SHA-256"):
+                        archive_project(board, location, folder, standalone=True)
+                    self.assertEqual(list(folder.iterdir()), [])
 
     def test_verified_siblings_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -95,6 +176,33 @@ class ManufacturingImport(unittest.TestCase):
   (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (island_removal_mode 1))
   (polygon (pts (xy 1 1) (xy 19 1) (xy 19 9) (xy 1 9)))))
 """
+
+    def test_plot_date_used_before_copper_clearance_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            board = root / "date.kicad_pcb"
+            project = board.with_suffix(".kicad_pro")
+            text = b'(gr_text "${CURRENT_DATE} ${BUILD}" (at 10 5) (layer "B.Cu")' \
+                   b' (effects (font (size 0.5 0.5) (thickness 0.1))))'
+            data = self.source.replace(b"(gr_rect", text + b" (gr_rect")
+            settings = b'{"text_variables":{"BUILD":"rev-${CURRENT_DATE}"}}'
+            board.write_bytes(data)
+            project.write_bytes(settings)
+            command = [os.environ["KICAD_PYTHON"], Path(__file__).with_name("import-kicad-zones.py"), board]
+            for options in (["--plot-date", "2023-02-29"], ["--direct", "--plot-date", "2024-02-29"]):
+                denied = subprocess.run([*command, root / "invalid", *options], capture_output=True)
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertFalse((root / "invalid").exists())
+            subprocess.run([*command, root / "dated", "--plot-date", "2024-02-29"], check=True)
+            self.assertEqual(board.read_bytes(), data)
+            self.assertEqual(project.read_bytes(), settings)
+            # An independent run with literal text must generate the same voids and strokes.
+            board.write_bytes(data.replace(b"${CURRENT_DATE} ${BUILD}", b"2024-02-29 rev-2024-02-29"))
+            subprocess.run([*command, root / "literal"], check=True)
+            expected = (root / "literal/lite/CopperBottom.GBL").read_bytes()
+            self.assertGreater(expected.count(b"D01*"), 100)
+            for route in ("lite", "v5"):
+                self.assertEqual((root / "dated" / route / "CopperBottom.GBL").read_bytes(), expected)
 
     def test_detached_hatch_project(self):
         # A stale solid cache cannot supply the holes of the new two-layer grid.
@@ -173,11 +281,30 @@ class ManufacturingImport(unittest.TestCase):
             self.assertFalse(out.exists())
             subprocess.run([*cmd, "--standalone"], check=True, stdout=subprocess.DEVNULL)
             self.assertEqual(list(source.iterdir()), [board])
+            # A local checkout can contain settings acquired after the original ZIP.
+            index = source / "kicad-source" / board.with_suffix(".sources.json").name
+            index.parent.mkdir()
+            index.write_bytes(b"other project")
+            archive = root / "factory.zip"
+            with ZipFile(archive, "w") as z:
+                z.writestr("hw/original.kicad_pcb", self.source)
+                z.writestr("other/original.kicad_pro", b"unrelated")
+            isolated = root / "from-archive"
+            selected = [*cmd[:-1], isolated, "--standalone"]
+            denied = subprocess.run(selected, capture_output=True)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn(b"cannot ignore", denied.stderr)
+            subprocess.run([*selected, "--archive-board", f"{archive}!/hw/original.kicad_pcb"],
+                           check=True, stdout=subprocess.DEVNULL)
+            self.assertEqual(index.read_bytes(), b"other project")
+            self.assertCountEqual(source.iterdir(), [board, index.parent])
             self.assertEqual(board.read_bytes(), self.source)
             for name, count in (("CopperTop.GTL", 2), ("CopperBottom.GBL", 1)):
                 layer = (out / "lite" / name).read_bytes()
                 self.assertEqual(layer.count(b"G36*"), count)
                 self.assertEqual(layer, (out / "v5" / name).read_bytes())
+                for tag in ("lite", "v5"):
+                    self.assertEqual(layer, (isolated / tag / name).read_bytes())
 
     def test_dotted_beziers_use_board_and_footprint_coordinates(self):
         board_curve = b'''(gr_curve (pts (xy 2 2) (xy 2.25 2) (xy 2.75 2) (xy 3 2))

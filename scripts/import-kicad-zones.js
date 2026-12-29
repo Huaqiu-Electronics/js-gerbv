@@ -8,9 +8,12 @@ const { inspectCopper, inspectViaLayers } = require("./check-kicad-copper");
 const [board, output, ...options] = process.argv.slice(2);
 const { values } = require("node:util").parseArgs({
   args: options,
-  options: { direct: { type: "boolean" }, "kicad-project": { type: "string" }, "kicad-rules": { type: "string" } },
+  options: {
+    direct: { type: "boolean" }, "kicad-project": { type: "string" },
+    "kicad-rules": { type: "string" }, "kicad-plot-date": { type: "string" },
+  },
 });
-if (values.direct && (values["kicad-project"] !== undefined || values["kicad-rules"] !== undefined)) {
+if (values.direct && ["kicad-project", "kicad-rules", "kicad-plot-date"].some(key => values[key] !== undefined)) {
   throw new Error("--direct cannot be combined with project or refill options");
 }
 const root = path.resolve(__dirname, "../../PCB_V5");
@@ -25,9 +28,11 @@ const v5 = path.join(output, "v5.hqpcbx");
 convertKicadForGerber({
   kicadPath: board,
   hqpcbxPath: lite,
-  refillZones: values.direct ? undefined : { project: values["kicad-project"], rules: values["kicad-rules"] },
+  refillZones: values.direct ? false : {
+    project: values["kicad-project"], rules: values["kicad-rules"], plotDate: values["kicad-plot-date"],
+  },
 });
-const refillArgs = values.direct ? [] : ["--refill-zones", ...options];
+const refillArgs = values.direct ? ["--no-refill-zones"] : ["--refill-zones", ...options];
 execFileSync(cli, ["convert", board, v5, ...refillArgs], {
   stdio: "inherit", env: { ...process.env, DYLD_LIBRARY_PATH: "" },
 });

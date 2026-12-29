@@ -1,5 +1,5 @@
 /*
- * KiCad OUTLINE_FONT glyph dump:
+ * KiCad outline metrics with HarfBuzz advances:
  * faceSize = 16 * 64 * 1.4, FT_Set_Char_Size(..., 1152 dpi), FT_LOAD_NO_BITMAP.
  * Contours flattened with FontErrorSize=2, output in mm at text height 1.0, Y down.
  */
@@ -12,6 +12,7 @@
 #include FT_OUTLINE_H
 #include <hb.h>
 #include <hb-ft.h>
+#include <hb-ot.h>
 
 #define MAXP 8192
 #define MAXC 64
@@ -169,13 +170,46 @@ static void set_italic(FT_Face face) {
     FT_Set_Transform(face, &matrix, NULL);
 }
 
+/* Only a single horizontal Microsoft format-0 pair table can be applied
+ * directly by FT_Get_Kerning. Keep OpenType/AAT positioning with HarfBuzz. */
+static int has_legacy_pairs(FT_Face face, hb_font_t *font, hb_buffer_t *buf) {
+    if (!FT_HAS_KERNING(face) || hb_buffer_get_direction(buf) != HB_DIRECTION_LTR)
+        return 0;
+    hb_face_t *hf = hb_font_get_face(font);
+    hb_blob_t *table = hb_face_reference_table(hf, HB_TAG('k','e','r','n'));
+    unsigned length;
+    const unsigned char *data = (const unsigned char *)hb_blob_get_data(table, &length);
+    const int horizontal = length >= 18 && !memcmp(data, "\0\0\0\1\0\0", 6)
+                           && data[8] == 0 && data[9] == 1;
+    hb_blob_destroy(table);
+    if (!horizontal) return 0;
+    table = hb_face_reference_table(hf, HB_TAG('k','e','r','x'));
+    length = hb_blob_get_length(table);
+    hb_blob_destroy(table);
+    if (length) return 0;
+    unsigned start = 0, total;
+    do {
+        hb_tag_t tags[16];
+        unsigned count = 16;
+        total = hb_ot_layout_table_get_feature_tags(hf, HB_OT_TAG_GPOS, start, &count, tags);
+        for (unsigned i = 0; i < count; i++)
+            if (tags[i] == HB_TAG('k','e','r','n')) return 0;
+        if (!count) break;
+        start += count;
+    } while (start < total);
+    return 1;
+}
+
 static int shape_text(FT_Face face, const char *text, double gscale, double scale1mm,
-                      FT_Outline_Funcs *funcs, int synthetic_bold, int synthetic_italic) {
+                      FT_Outline_Funcs *funcs, int synthetic_bold, int synthetic_italic,
+                      int kern_advance) {
     hb_buffer_t *buf = hb_buffer_create();
     hb_buffer_add_utf8(buf, text, -1, 0, -1);
     hb_buffer_guess_segment_properties(buf);
     hb_font_t *font = hb_ft_font_create_referenced(face);
-    hb_shape(font, buf, NULL, 0);
+    const int legacy = kern_advance && has_legacy_pairs(face, font, buf);
+    hb_feature_t no_kern = {HB_TAG('k','e','r','n'), 0, 0, HB_FEATURE_GLOBAL_END};
+    hb_shape(font, buf, &no_kern, legacy ? 1 : 0);
     if (synthetic_italic) set_italic(face);
     unsigned n = 0;
     hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &n);
@@ -189,14 +223,23 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
         if (FT_Load_Glyph(face, info[i].codepoint, FT_LOAD_NO_BITMAP)) continue;
         /* KiCad OUTLINE_FONT 合成粗体只改轮廓，HarfBuzz advance 保持原值。 */
         if (synthetic_bold) FT_Outline_Embolden(&face->glyph->outline, 1 << 6);
+        /* KiCad 10 OUTLINE_FONT places an unshifted glyph at the current cursor. */
         nc = -1;
         for (int c = 0; c < MAXC; c++) np[c] = 0;
         FT_Outline_Decompose(&face->glyph->outline, funcs, NULL);
         if (!first) printf(",");
         first = 0;
-        /* OUTLINE_FONT::GetTextAsGlyphs adds each x_advance to its integer
-         * cursor. A glyph's placement offset does not move that cursor. */
-        int next = (int)(cursor + pos[i].x_advance * gscale);
+        /* The advance profile charges the entire pair to the leading glyph,
+         * once, before truncating KiCad's cursor. No outline offsets. */
+        FT_Vector delta = {0, 0};
+        if (legacy && i + 1 < n &&
+            FT_Get_Kerning(face, info[i].codepoint, info[i+1].codepoint,
+                           FT_KERNING_UNFITTED, &delta)) {
+            hb_buffer_destroy(buf);
+            hb_font_destroy(font);
+            return 5;
+        }
+        int next = (int)(cursor + (pos[i].x_advance + delta.x) * gscale);
         double advMm = (next - cursor) * scale1mm / 1e6;
         cursor = next;
         printf("{\"advance\":%.17g,\"contours\":[", advMm);
@@ -213,10 +256,11 @@ static int shape_text(FT_Face face, const char *text, double gscale, double scal
 
 int main(int argc, char **argv) {
     int synthetic_bold = 0, synthetic_italic = 0, script = 0;
-    int face_index = 0;
+    int face_index = 0, kern_advance = 0;
     while (argc > 2) {
         if (strcmp(argv[1], "--embolden") == 0) synthetic_bold = 1;
         else if (strcmp(argv[1], "--script") == 0) script = 1;
+        else if (strcmp(argv[1], "--kern-advance") == 0) kern_advance = 1;
         else if (strcmp(argv[1], "--italic") == 0) synthetic_italic = 1;
         else if (strcmp(argv[1], "--face") == 0 && argc > 3) {
             face_index = atoi(argv[2]);
@@ -241,7 +285,8 @@ int main(int argc, char **argv) {
     FT_Outline_Funcs funcs = { move, line, quad, cubic, 0, 0 };
 
     if (argc == 3) {
-        int rc = shape_text(face, argv[2], gscale, scale1mm, &funcs, synthetic_bold, synthetic_italic);
+        int rc = shape_text(face, argv[2], gscale, scale1mm, &funcs, synthetic_bold, synthetic_italic,
+                            kern_advance);
         FT_Done_Face(face);
         FT_Done_FreeType(ft);
         return rc;

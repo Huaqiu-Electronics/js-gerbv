@@ -400,6 +400,8 @@ function wrapImage(native, handle, layerOpts, imageOpts = {}) {
     ? {
         x: Number.isFinite(imageOpts.originX) ? imageOpts.originX : 0,
         y: Number.isFinite(imageOpts.originY) ? imageOpts.originY : 0,
+        scale: Number.isInteger(imageOpts.inchCoordDigits) && imageOpts.inchCoordDigits >= 1 &&
+          imageOpts.inchCoordDigits < 6 ? 10 ** imageOpts.inchCoordDigits : 1e6,
       }
     : null;
   let zIndex = typeof opts.zIndex === "number" ? opts.zIndex : 0;

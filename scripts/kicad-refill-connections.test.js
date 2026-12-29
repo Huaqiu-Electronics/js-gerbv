@@ -45,7 +45,7 @@ const integration = {
   skip: !process.env.KICAD_PYTHON || !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
 };
 
-function importer(t) {
+function importer(t, options = {}) {
   const { loadProject } = require(path.resolve(process.env.KICAD100_LITE_ROOT, "dist/orm"));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-refill-connections-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -55,12 +55,38 @@ function importer(t) {
     const out = path.join(dir, name);
     execFileSync(process.env.KICAD_PYTHON, [
       path.join(__dirname, "import-kicad-zones.py"), file, out, "--standalone",
-    ], { env: { ...process.env, KICAD100_V5_CLI: process.env.HQPCB_CLI }, stdio: "pipe" });
+    ], { env: { ...process.env, ...options, KICAD100_V5_CLI: process.env.HQPCB_CLI }, stdio: "pipe" });
     assert.equal(fs.readFileSync(file, "utf8"), source);
     return ["lite", "v5"].map(route =>
       inspect(loadProject(path.join(out, route + ".hqpcbx")), route, out));
   };
 }
+
+test("整板重铺得到空区时不再单区补铺，相邻同网热连接双岛保留", integration, t => {
+  // 旧缓存故意带铜。全覆盖的禁布区应清掉左区，保留右区的两个实际岛。
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-empty-fill-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const reject = path.join(dir, "unexpected.py");
+  fs.writeFileSync(reject, 'raise SystemExit("unexpected second fill")\n');
+  const run = importer(t, { KICAD_FILL_MISSING_PY: reject });
+  const keepout = `(zone (net 0) (net_name "") (layer "F.Cu")
+    (uuid "9d9e4365-fc37-4c23-a360-81282e0417b9") (hatch edge 0.5)
+    (connect_pads (clearance 0)) (min_thickness 0.15)
+    (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+    (polygon (pts (xy 1 1) (xy 23 1) (xy 23 11) (xy 1 11))))`;
+  const source = layout(48, contacts(0, left, ""), contacts(24, right, "thru_hole_only"), keepout);
+  const results = run("empty", source, (project, route) => {
+    const audit = inspectCopper(project);
+    assert.deepEqual([audit.pours, audit.baseRegions, audit.actual, audit.regions], [2, 2, 1, 2], route);
+    const base = project.rows("copper_pour").find(row => Number(row.min_x) === 2000000);
+    assert.ok(base, route);
+    const actual = project.rows("copper_pour_geometry").filter(g =>
+      g.pour_id === base.id && g.geom_role === "ACTUAL");
+    assert.ok(!project.rows("copper_pour_region").some(r => actual.some(g => g.id === r.geometry_id)));
+    return audit.netGeometrySha256;
+  });
+  assert.equal(results[0], results[1]);
+});
 
 test("显式重铺按通孔和贴片的有效连接成面，重开两路工程仍保留同区双岛", integration, t => {
   const run = importer(t);

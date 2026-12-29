@@ -35,7 +35,7 @@ test("同一位置的过孔仍按网络、跨度、钻径和实际分层铜环�
 
 function fixture() {
   const tables = {
-    trace_segment: [], area_figure: [], graphic_path: [], line_figure: [],
+    trace_segment: [], area_figure: [], graphic_path: [], line_figure: [], graphic_label: [],
     pad_geometry: [{ id: "pad" }], symbol_pin_def: [],
     constraint_net: [{ id: "15", netname: "GND" }, { id: "16", netname: "3V3" }],
     copper_pour: [{ id: "p", layer_id: "0" }],
@@ -63,6 +63,28 @@ function fixture() {
   tables.copper_pour_segment.push(...edges);
   return { ...tables, rows: key => tables[key] };
 }
+
+test("铜区属性不能夹带源几何或填充选项", () => {
+  const p = fixture();
+  for (const key of ["raw_geom_json", "fill_options_json", "fill_options"]) {
+    p.copper_pour[0].properties_json = JSON.stringify({ version: 1, [key]: "{}" });
+    assert.throws(() => inspectCopper(p), /铜区属性含旁路字段/);
+  }
+});
+
+test("逐层检查铜区、引脚和文字中的嵌套对象，普通文字不作为字段名", () => {
+  for (const table of ["copper_pour", "symbol_pin_def", "graphic_label"]) {
+    const p = fixture();
+    if (!p[table].length) p[table].push({});
+    const row = p[table][0];
+    row.properties_json = JSON.stringify({ layers: [{ text: "raw_geom_json" }] });
+    inspectCopper(p);
+    for (const key of ["raw_geom_json", "fill_options_json", "fill_options", "raw_pin_obj", "raw_vx_item"]) {
+      row.properties_json = JSON.stringify({ layers: [{ nested: { [key]: { data: [] } } }] });
+      assert.throws(() => inspectCopper(p), /属性含旁路字段/);
+    }
+  }
+});
 
 test("原板直导按区核验两个岛，能查出两路都漏掉或合并的岛", () => {
   const p = fixture();
@@ -113,8 +135,20 @@ test("岛和行可重排，层、孔和分组不能丢失", () => {
   assert.notEqual(inspectCopper(p).sha256, before.sha256);
   p.copper_pour[0].layer_id = "0";
   p.copper_pour_contour[0].contour_type = "2";
-  assert.notEqual(inspectCopper(p).sha256, before.sha256);
+  assert.throws(() => inspectCopper(p), /恰有一个外环/);
   p.copper_pour_contour[0].contour_type = "1";
+  // 扩大整数坐标以容纳一个独立的顺时针孔，合法加孔也必须改变摘要。
+  for (const edge of p.copper_pour_segment) {
+    for (const key of ["x1", "y1", "x2", "y2"]) edge[key] *= 10;
+  }
+  const solid = inspectCopper(p);
+  p.copper_pour_contour.push({ id: "hole", region_id: "0", is_closed: "1", contour_type: "2" });
+  const points = [[2, 2], [2, 8], [8, 8], [8, 2]];
+  points.forEach(([x1, y1], i) => {
+    const [x2, y2] = points[(i + 1) % points.length];
+    p.copper_pour_segment.push({ contour_id: "hole", seq_no: i, segment_type: 1, x1, y1, x2, y2 });
+  });
+  assert.notEqual(inspectCopper(p).sha256, solid.sha256);
   p.copper_pour_geometry.push({ id: "a2", pour_id: "p", geom_role: "ACTUAL" });
   assert.throws(() => inspectCopper(p), /共用 ACTUAL/);
 });
@@ -128,7 +162,7 @@ test("正式焊盘及铜区完整时也拒绝引脚保留的源对象", () => {
 });
 
 test("没有铜区时也拒绝焊盘几何旁路字段", () => {
-  for (const key of ["raw_geom_json", "fill_options_json"]) {
+  for (const key of ["raw_geom_json", "fill_options_json", "raw_vx_item"]) {
     const p = fixture();
     p.copper_pour.length = 0;
     p.pad_geometry[0][key] = "{}";
@@ -137,8 +171,8 @@ test("没有铜区时也拒绝焊盘几何旁路字段", () => {
 });
 
 test("走线及图形也不能借助几何或填充选项快照出铜", () => {
-  for (const table of ["trace_segment", "area_figure", "graphic_path", "line_figure"]) {
-    for (const key of ["raw_geom_json", "fill_options_json"]) {
+  for (const table of ["trace_segment", "area_figure", "graphic_path", "line_figure", "graphic_label"]) {
+    for (const key of ["raw_geom_json", "fill_options_json", "raw_vx_item"]) {
       const p = fixture();
       p[table].push({ [key]: "{}" });
       assert.throws(() => inspectCopper(p), new RegExp(table + "含旁路字段"));
@@ -158,8 +192,39 @@ test("遗漏父对象的岛、孔、段不能从两路摘要中同时消失", ()
   assert.throws(() => inspectCopper(p), /未知几何角色/);
 });
 
+test("BASE 与 ACTUAL 的几何、岛、轮廓和段均不得附带填充规则或源几何", () => {
+  for (const table of ["copper_pour_geometry", "copper_pour_region",
+    "copper_pour_contour", "copper_pour_segment"]) {
+    for (const key of ["raw_geom_json", "fill_options_json"]) {
+      const p = fixture();
+      for (const row of [p[table][0], p[table].at(-1)]) {
+        row[key] = "{}";
+        assert.throws(() => inspectCopper(p), /旁路字段/);
+        delete row[key];
+        row.properties_json = JSON.stringify({ nested: [{ [key]: "{}" }] });
+        assert.throws(() => inspectCopper(p), /属性含旁路字段/);
+        delete row.properties_json;
+      }
+    }
+  }
+});
+
+test("同一铜区可以有多岛，每岛必须有一个外环，内孔不能独立冒充铜岛", () => {
+  const p = fixture();
+  assert.equal(inspectCopper(p).regions, 2);
+  const loop = p.copper_pour_contour[1];
+  loop.contour_type = 2;
+  assert.throws(() => inspectCopper(p), /恰有一个外环/);
+  loop.contour_type = 3;
+  assert.throws(() => inspectCopper(p), /轮廓角色无效/);
+  loop.contour_type = 1;
+  loop.region_id = p.copper_pour_region[0].id;
+  p.copper_pour_region.splice(1, 1);
+  assert.throws(() => inspectCopper(p), /恰有一个外环/);
+});
+
 test("拒绝铜区旁路数据、断边和零长边", () => {
-  for (const key of ["raw_geom_json", "fill_options_json"]) {
+  for (const key of ["raw_geom_json", "fill_options_json", "fill_options", "raw_pin_obj", "raw_vx_item"]) {
     const p = fixture();
     p.copper_pour[0][key] = "{}";
     assert.throws(() => inspectCopper(p), /旁路/);

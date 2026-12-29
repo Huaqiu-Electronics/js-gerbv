@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,38 @@ import tempfile
 import zipfile
 
 
-def archive_project(board, location, folder):
+def verify_refill_pair(log, plot_date=None):
+    """Match the two isolated importers' file digests before publishing either output."""
+    # refill_zones.py prints these records around each fill. Ordinary KiCad
+    # diagnostics are not part of the protocol and can be localised.
+    files = {}
+    routes = []
+    dates = []
+    for line in log.splitlines():
+        if line.startswith(b'KiCad plot date '):
+            dates.append(line[len(b'KiCad plot date '):])
+        key, sep, value = line.partition(b' SHA-256 ')
+        if not sep or key not in (b'.kicad_pcb', b'.kicad_pro', b'.pro', b'.kicad_dru', b'Filled PCB'):
+            continue
+        if key in files or not re.fullmatch(b'[0-9a-f]{64}', value):
+            raise ValueError('Invalid or duplicate KiCad refill digest')
+        files[key] = value
+        if key == b'Filled PCB':
+            if b'.kicad_pcb' not in files or (b'.kicad_pro' in files) == (b'.pro' in files):
+                raise ValueError('Expected one PCB and one project per KiCad refill')
+            routes.append(files)
+            files = {}
+            if dates != ([] if plot_date is None else [plot_date.encode()]):
+                raise ValueError('Unexpected or missing KiCad plot date')
+            dates = []
+    if files or dates or len(routes) != 2:
+        raise ValueError('Expected complete Lite and V5 KiCad refill digests')
+    for key in sorted(routes[0].keys() | routes[1].keys()):
+        if routes[0].get(key) != routes[1].get(key):
+            raise ValueError(f'Lite and V5 KiCad refill digests differ for {key.decode()}')
+
+
+def archive_project(board, location, folder, *, standalone=False):
     """Resolve the exact PCB entry from a manifest ZIP path, without extracting a tree."""
     archive, separator, entry = location.partition('!/')
     key = PurePosixPath(entry)
@@ -34,6 +66,17 @@ def archive_project(board, location, folder):
             if digest(original) != digest(local):
                 raise ValueError("Archive PCB SHA-256 differs from the source board")
         # Only same-stem siblings are eligible. No member name becomes a local path.
+        if standalone:
+            # A separate input is selected explicitly. Never discard settings
+            # shipped with that input or treat a missing project as consent.
+            sidecars = {str(key.with_suffix(ext)) for ext in ('.kicad_pro', '.pro', '.kicad_dru')}
+            sidecars.add(str(key.parent / 'kicad-source' / key.with_suffix('.sources.json').name))
+            if sidecars.intersection(names):
+                raise ValueError('Cannot ignore project or rules in the selected archive')
+            copy = folder / board.name
+            with source.open(entry) as data, copy.open('xb') as output:
+                shutil.copyfileobj(data, output)
+            return copy
         project = str(key.with_suffix('.kicad_pro'))
         if project not in names:
             project = str(key.with_suffix('.pro'))
@@ -82,14 +125,16 @@ def main():
     parser.add_argument('--direct', action='store_true', help='import the original PCB without refilling zones')
     parser.add_argument('--project', type=Path, help='same-revision .kicad_pro or legacy .pro (default next to PCB)')
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
+    parser.add_argument('--plot-date', help='explicit manufacturing date for CURRENT_DATE (YYYY-MM-DD)')
     parser.add_argument('--archive-board', help='verified ZIP source, e.g. designs.zip!/pcb/Board.kicad_pcb')
     parser.add_argument('--standalone', action='store_true',
-                        help='use KiCad settings for a board without a project or custom rules')
+                        help='use KiCad settings for an independent PCB, optionally from --archive-board')
     args = parser.parse_args()
-    if args.direct and (args.project or args.rules or args.archive_board is not None or args.standalone):
+    if args.direct and (args.project or args.rules or args.archive_board is not None or args.standalone
+                        or args.plot_date is not None):
         parser.error('--direct cannot be combined with project or refill options')
-    if args.standalone and (args.project or args.rules or args.archive_board is not None):
-        parser.error('--standalone cannot be combined with --project, --rules or --archive-board')
+    if args.standalone and (args.project or args.rules):
+        parser.error('--standalone cannot be combined with --project or --rules')
     if args.archive_board is not None and (args.project or args.rules):
         parser.error('--archive-board supplies both project and rules')
     output = args.output.absolute()
@@ -104,8 +149,12 @@ def main():
         result.mkdir()
         if args.standalone:
             try:
+                if args.archive_board is not None:
+                    source_dir = Path(tmp) / 'source'
+                    source_dir.mkdir()
+                    args.board = archive_project(args.board, args.archive_board, source_dir, standalone=True)
                 args.project = standalone_project(args.board, Path(tmp), env['KICAD_PYTHON'])
-            except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            except (ValueError, OSError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
                 parser.error(str(exc))
         elif args.archive_board is not None:
             try:
@@ -119,7 +168,20 @@ def main():
             command.extend(['--kicad-project', args.project.absolute()])
         if args.rules:
             command.extend(['--kicad-rules', args.rules.absolute()])
-        subprocess.run(command, env=env, check=True)
+        if args.plot_date is not None:
+            command.extend(['--kicad-plot-date', args.plot_date])
+        if args.direct:
+            subprocess.run(command, env=env, check=True)
+        else:
+            # Both exporters may agree at raster precision even if one KiCad
+            # process generated a different thermal bridge or teardrop edge.
+            child = subprocess.run(command, env=env, stderr=subprocess.PIPE)
+            sys.stderr.buffer.write(child.stderr)
+            child.check_returncode()
+            try:
+                verify_refill_pair(child.stderr, args.plot_date)
+            except ValueError as exc:
+                parser.error(str(exc))
         result.rename(output)
 
 

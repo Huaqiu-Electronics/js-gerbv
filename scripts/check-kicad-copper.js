@@ -142,18 +142,35 @@ function sourceGroups(board, { dbu, mapKicadLayer }) {
   return groups.sort();
 }
 
+// 按字段名检查正式列和嵌套属性，普通文字、网络名或属性值即使同名也不是几何。
+const snapshotFields = ["raw_geom_json", "fill_options_json", "fill_options", "raw_pin_obj", "raw_vx_item"];
+function checkManufacturingRow(row, table) {
+  const type = table === "pad_geometry" ? "焊盘" : table === "copper_pour" ? "铜区" : table;
+  function check(obj, suffix) {
+    for (const key of snapshotFields) {
+      if (obj[key]) assert.fail(`制造${type}${suffix}含旁路字段 ${table}.${key}`);
+    }
+  }
+  check(row, "");
+  if (!row.properties_json) return;
+  const pending = [JSON.parse(row.properties_json)];
+  while (pending.length) {
+    const obj = pending.pop();
+    if (!obj || typeof obj !== "object") continue;
+    check(obj, "属性");
+    for (const value of Object.values(obj)) {
+      if (value && typeof value === "object") pending.push(value);
+    }
+  }
+}
+
 function inspectCopper(project, expectedGroups) {
   const pours = project.rows("copper_pour");
   // 旧工程可能只在引脚上保留源对象，焊盘表和铜区表的检查无法覆盖它。
-  for (const pin of project.rows("symbol_pin_def")) {
-    assert.ok(!pin.raw_pin_obj, "制造引脚含旁路字段 symbol_pin_def.raw_pin_obj");
-  }
   // 走线、图形和自定义焊盘也能直接出铜。没有铜区时同样检查。
-  for (const table of ["pad_geometry", "trace_segment", "area_figure", "graphic_path", "line_figure"]) {
-    for (const row of project.rows(table)) {
-      assert.ok(!row.raw_geom_json && !row.fill_options_json,
-        `制造${table === "pad_geometry" ? "焊盘" : table}含旁路字段`);
-    }
+  for (const table of ["symbol_pin_def", "pad_geometry", "trace_segment", "area_figure",
+    "graphic_path", "line_figure", "graphic_label"]) {
+    for (const row of project.rows(table)) checkManufacturingRow(row, table);
   }
   // net_id 是本次导入分配的序号。独立打开两个数据库后只比较正式网络名。
   const nets = new Map(project.rows("constraint_net").map(row => [integer(row.id), row.netname]));
@@ -174,6 +191,7 @@ function inspectCopper(project, expectedGroups) {
   const drops = [];
 
   function ring(contour, base) {
+    checkManufacturingRow(contour, "copper_pour_contour");
     // 空 BLOB 在文本格式中的默认标记是反斜杠、b 和空格。
     assert.ok(!contour.ring_data || contour.ring_data === "\\b ", "发现轮廓快照");
     if (segmentOnly) {
@@ -192,6 +210,7 @@ function inspectCopper(project, expectedGroups) {
       result.segments += edges.length;
     }
     const chain = edges.map((s, i) => {
+      checkManufacturingRow(s, "copper_pour_segment");
       assert.ok(!s.extra_json, "铜段含额外 JSON");
       if (i) assert.notEqual(integer(edges[i - 1].seq_no), integer(s.seq_no), "段序号重复");
       const next = edges[(i + 1) % edges.length];
@@ -217,15 +236,26 @@ function inspectCopper(project, expectedGroups) {
 
   function regionHashes(islands, base) {
     return islands.map(island => {
+      checkManufacturingRow(island, "copper_pour_region");
       const loops = take(contours, island.id);
       assert.ok(loops?.length, "铜区区域缺少轮廓");
+      // 每个区域只承载一个外环及它的孔。两路同时把两岛拼进一个区域时，
+      // 即使段集、层和网络完全相同，也不能通过几何一致性检查。
+      let outers = 0;
+      for (const loop of loops) {
+        const role = integer(loop.contour_type);
+        if (role === 1) outers++;
+        else assert.equal(role, 2, "铜区轮廓角色无效");
+      }
+      assert.equal(outers, 1, "铜区每个区域必须恰有一个外环");
       return digest(loops.map(loop => ring(loop, base)).sort());
     }).sort();
   }
 
   for (const pour of pours) {
-    assert.ok(!pour.raw_geom_json && !pour.fill_options_json, "制造铜区含旁路字段");
+    checkManufacturingRow(pour, "copper_pour");
     const rows = take(geometry, pour.id) || [];
+    for (const row of rows) checkManufacturingRow(row, "copper_pour_geometry");
     assert.ok(rows.every(g => g.geom_role === "BASE" || g.geom_role === "ACTUAL"), "铜区含未知几何角色");
     assert.equal(rows.filter(g => g.geom_role === "BASE").length, 1, "铜区应有一个 BASE");
     const actual = rows.filter(g => g.geom_role === "ACTUAL");
@@ -281,13 +311,16 @@ function sourceForAudit(src, file, options) {
 if (require.main === module) {
   const { positionals: files, values } = require("node:util").parseArgs({
     allowPositionals: true,
-    options: { project: { type: "string" }, rules: { type: "string" }, "refill-zones": { type: "boolean" } },
+    options: {
+      project: { type: "string" }, rules: { type: "string" },
+      "plot-date": { type: "string" }, "refill-zones": { type: "boolean" },
+    },
   });
-  const refill = values.project !== undefined || values["refill-zones"];
+  const refill = values.project !== undefined || values["refill-zones"] || values["plot-date"] !== undefined;
   if ((files.length !== 2 && files.length !== 3) ||
       (refill && files.length !== 3) || values.project === "" ||
       (values.rules !== undefined && (!refill || !values.rules))) {
-    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb [--refill-zones | --project 同提交工程 [--rules 规则]]]");
+    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb [--refill-zones | --project 同提交工程 [--rules 规则]] [--plot-date YYYY-MM-DD]]");
     process.exitCode = 2;
   } else {
     const lite = process.env.KICAD100_LITE_ROOT || path.resolve(__dirname, "../../PCB_V5/lite");
@@ -295,7 +328,7 @@ if (require.main === module) {
     let expected;
     if (files.length === 3) {
       const src = path.resolve(lite, "dist/src/kicad");
-      expected = sourceForAudit(src, files.pop(), refill ? values : undefined);
+      expected = sourceForAudit(src, files.pop(), refill ? { ...values, plotDate: values["plot-date"] } : undefined);
     }
     const [a, b] = files.map(file => {
       const project = loadProject(path.resolve(file));

@@ -8,6 +8,184 @@ const path = require("node:path");
 const test = require("node:test");
 const { inspectCopper, inspectViaLayers } = require("./check-kicad-copper.js");
 
+test("反白笔画字从正式文字表读取声明笔宽，排版和挖空分别使用原始宽度和有效宽度", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-knockout-pen-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pcb = path.join(dir, "pen.kicad_pcb");
+  fs.writeFileSync(pcb, `(kicad_pcb (version 20241229) (generator "pcbnew")
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user))
+    (setup) (net 0 "")
+    (gr_text "I" (at 30 20 90) (layer "F.SilkS" knockout)
+      (effects (font (size 3.5 3.5) (thickness 1) (bold yes)) (justify left bottom mirror))))`);
+  execFileSync(process.execPath, [path.join(__dirname, "import-kicad-zones.js"), pcb, dir, "--direct"], {
+    env: { ...process.env, KICAD100_V5_CLI: process.env.HQPCB_CLI }, timeout: 90000,
+  });
+  const { loadProject } = require(path.resolve(process.env.KICAD100_LITE_ROOT, "dist/orm"));
+  for (const tag of ["lite", "v5"]) {
+    const labels = loadProject(path.join(dir, tag + ".hqpcbx")).rows("graphic_label");
+    assert.equal(labels.length, 1, tag);
+    assert.equal(+labels[0].stroke_width_mm, 1000000, tag);
+    const film = fs.readFileSync(path.join(dir, tag, "SilkTop.GTO"), "utf8");
+    const coords = [...film.matchAll(/X(-?\d+)Y(-?\d+)D0[12]\*/g)];
+    const bounds = [1, 2].flatMap(axis => {
+      const values = coords.map(match => +match[axis]);
+      return [Math.min(...values), Math.max(...values)];
+    });
+    // KiCad 10.0.8 的反白外框，单位为 nm。
+    assert.deepEqual(bounds, [25148410, 30390924, -22366227, -20616227], tag);
+  }
+});
+
+test("KiCad 重铺阻焊文字只成面一次，圆端保持笔宽且孔归属对应岛", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI || !process.env.KICAD_PYTHON,
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-mask-letters-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const board = path.join(dir, "letter.kicad_pcb");
+  fs.writeFileSync(path.join(dir, "letter.kicad_pro"),
+    JSON.stringify({ board: { design_settings: { rules: { max_error: 0.005 } } } }));
+  fs.writeFileSync(board, `(kicad_pcb (version 20240108) (generator "pcbnew")
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user))
+    (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0.05)) (net 0 "")
+    (gr_text "I" (at 10 10) (layer "F.Mask") (uuid "00000000-0000-4000-8000-000000000001")
+      (effects (font (size 2 2) (thickness 0.4))))
+    (gr_text "O" (at 17 10) (layer "F.Mask") (uuid "00000000-0000-4000-8000-000000000002")
+      (effects (font (size 2 2) (thickness 0.4)))))`);
+  execFileSync(process.execPath, [path.join(__dirname, "import-kicad-zones.js"), board, dir], {
+    env: { ...process.env, KICAD100_V5_CLI: process.env.HQPCB_CLI }, timeout: 90000,
+  });
+  const { loadProject } = require(path.resolve(process.env.KICAD100_LITE_ROOT, "dist/orm"));
+  for (const route of ["lite", "v5"]) {
+    const project = loadProject(path.join(dir, route + ".hqpcbx"));
+    const faces = project.rows("area_figure").filter(row => +row.layer_id === 1000);
+    assert.equal(faces.length, 2);
+    const rings = project.rows("area_figure_contour");
+    const groups = faces.map(face => {
+      assert.equal(face.figure_name, "kicad_mask_zone");
+      assert.ok(!face.raw_geom_json && !face.fill_options_json);
+      return rings.filter(r => r.area_figure_id === face.id).map(r => +r.contour_type).sort();
+    });
+    assert.deepEqual(groups.sort((a, b) => a.length - b.length), [[1], [1, 2]]);
+
+    // KiCad 10.0.8 原生 F.Mask 的纳米边界。I 的两端能区分圆端补偿与二次外扩。
+    const gerber = fs.readFileSync(path.join(dir, route, "Soldermask_Top.GBR"), "utf8");
+    const bounds = Array.from(gerber.matchAll(/G36\*([\s\S]*?)G37\*/g), ([, region]) => {
+      const xs = Array.from(region.matchAll(/X(-?\d+)/g), m => Number(m[1]));
+      const ys = Array.from(region.matchAll(/Y(-?\d+)/g), m => Number(m[1]));
+      return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    });
+    assert.deepEqual(bounds.sort((a, b) => a[0] - b[0]), [
+      [9795000, -11105595, 10205000, -8703281],
+      [16128333, -11109438, 17871666, -8699438],
+    ]);
+  }
+});
+
+test("非实线多边形、矩形和圆只出边线，编辑态保留实心填充", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-patterned-fill-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
+  const { loadProject } = require(path.join(dist, "orm"));
+  const { convertKicadPcbToHqpcbx } = require(path.join(dist, "src/kicad/convert"));
+  const kicadPath = path.join(dir, "shapes.kicad_pcb");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator "pcbnew")
+ (general (thickness 1.6))
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (7 "B.SilkS" user) (1 "F.Mask" user))
+ (setup) (net 0 "")
+ (gr_poly (pts (xy 2 1) (xy 7 2) (xy 4 6)) (stroke (width 0.2) (type dot)) (fill yes) (layer "B.SilkS"))
+ (gr_circle (center 12 4) (end 12 6) (stroke (width 0.2) (type dash_dot)) (fill yes) (layer "B.SilkS"))
+ (gr_rect (start 16 1) (end 20 6) (stroke (width 0.2) (type dash)) (fill yes) (layer "B.SilkS"))
+ (footprint "Shapes" (layer "F.Cu") (at 23 1)
+  (fp_poly (pts (xy 0 0) (xy 5 1) (xy 1 4)) (stroke (width 0.2) (type dash_dot_dot)) (fill yes) (layer "B.SilkS")))
+ (gr_poly (pts (xy 2 8) (xy 7 9) (xy 4 13)) (stroke (width 0.2) (type solid)) (fill yes) (layer "B.SilkS"))
+ (gr_poly (pts (xy 2 1) (xy 7 2) (xy 4 6)) (stroke (width 0) (type dash)) (fill yes) (layer "F.SilkS"))
+ (gr_circle (center 12 4) (end 12 6) (stroke (width 0) (type dash)) (fill yes) (layer "F.SilkS"))
+ (gr_rect (start 16 1) (end 20 6) (stroke (width 0) (type dash)) (fill yes) (layer "F.SilkS")))`);
+  const hqpcbxPath = path.join(dir, "edit.hqpcbx");
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  assert.equal(loadProject(hqpcbxPath).rows("area_figure").length, 8);
+  execFileSync(process.execPath, [path.join(__dirname, "import-kicad-zones.js"), kicadPath, dir, "--direct"], {
+    env: { ...process.env, KICAD100_V5_CLI: process.env.HQPCB_CLI }, timeout: 60000,
+  });
+  for (const route of ["lite", "v5"]) {
+    const project = loadProject(path.join(dir, route + ".hqpcbx"));
+    assert.deepEqual(project.rows("area_figure").map(row => [row.figure_name, +row.layer_id]),
+      [["kicad_filled_poly", 1005]], route);
+    // KiCad 10.0.8 的零宽虚线无墨迹。底面只保留实线三角形的区域及四种线型的描边。
+    assert.ok(project.rows("graphic_path").every(row => +row.layer_id === 1005));
+    assert.equal(fs.existsSync(path.join(dir, route, "SilkTop.GTO")), false);
+    const data = fs.readFileSync(path.join(dir, route, "SilkBottom.GBO"), "utf8");
+    assert.equal(data.match(/G36\*/g)?.length, 1, route);
+    assert.equal(data.match(/D01\*/g)?.length, 489, route);
+    assert.match(data, /G36\*\s+G01X0*2000000Y-0*8000000D02\*/);
+    assert.match(data, /X0*2039223Y-0*1007845D01\*/);
+  }
+});
+
+test("最小桥宽阻焊的非实线填充保留整层成面输入", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-patterned-mask-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const board = path.join(dir, "mask.kicad_pcb");
+  fs.writeFileSync(board, `(kicad_pcb (version 20241229) (generator "pcbnew")
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user))
+    (setup (solder_mask_min_width 0.05)) (net 0 "")
+    (gr_poly (pts (xy 2 1) (xy 7 2) (xy 4 6)) (stroke (width 0.2) (type dot)) (fill yes) (layer "F.Mask"))
+    (gr_circle (center 12 4) (end 12 6) (stroke (width 0.2) (type dash)) (fill yes) (layer "F.Mask")))`);
+  execFileSync(process.execPath, [path.join(__dirname, "import-kicad-zones.js"), board, dir, "--direct"], {
+    env: { ...process.env, KICAD100_V5_CLI: process.env.HQPCB_CLI }, timeout: 60000,
+  });
+  const { loadProject } = require(path.resolve(process.env.KICAD100_LITE_ROOT, "dist/orm"));
+  for (const route of ["lite", "v5"]) {
+    const project = loadProject(path.join(dir, route + ".hqpcbx"));
+    assert.deepEqual(project.rows("area_figure").map(row => +row.layer_id), [1000, 1000], route);
+  }
+});
+
+test("空心圆即使笔宽超过直径仍保留原半径和笔宽，实心圆单独成面", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-circle-stroke-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const board = path.join(dir, "circle.kicad_pcb");
+  fs.writeFileSync(board, `(kicad_pcb (version 20240108) (generator "pcbnew")
+ (general (thickness 1.6))
+ (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user "F.Silkscreen") (39 "F.Mask" user) (44 "Edge.Cuts" user))
+ (setup (pad_to_mask_clearance 0))
+ (net 0 "")
+ (gr_rect (start 0 0) (end 40 20) (stroke (width 0.05) (type solid)) (fill none) (layer "Edge.Cuts"))
+ (gr_circle (center 5 5) (end 6 5) (stroke (width 3) (type solid)) (fill none) (layer "F.Cu"))
+ (gr_circle (center 15 5) (end 16 5) (stroke (width 3) (type solid)) (fill solid) (layer "F.Cu"))
+ (gr_circle (center 25 5) (end 26 5) (stroke (width 0.2) (type solid)) (fill none) (layer "F.Cu"))
+ (footprint "Test" (layer "F.Cu") (at 30 0)
+  (fp_circle (center 5 5) (end 6 5) (stroke (width 3) (type solid)) (fill none) (layer "B.Cu")))
+ (gr_circle (center 5 15) (end 6 15) (stroke (width 3) (type solid)) (fill none) (layer "F.SilkS"))
+ (gr_circle (center 15 15) (end 16 15) (stroke (width 3) (type solid)) (fill none) (layer "F.Mask")))`);
+  execFileSync(process.execPath, [path.join(__dirname, "import-kicad-zones.js"), board, dir, "--direct"], {
+    env: { ...process.env, KICAD100_V5_CLI: process.env.HQPCB_CLI }, timeout: 60000,
+  });
+  const { loadProject } = require(path.resolve(process.env.KICAD100_LITE_ROOT, "dist/orm"));
+  for (const route of ["lite", "v5"]) {
+    const project = loadProject(path.join(dir, route + ".hqpcbx"));
+    const strokes = project.rows("graphic_path").filter(row => +row.source_shape_type === 4 && +row.layer_id < 2);
+    assert.deepEqual(strokes.map(r => [+r.width_mm, +r.line_width_mm]).sort(),
+      [[2000000, 200000], [2000000, 3000000], [2000000, 3000000]], route);
+    // KiCad 原生出片用两段 G02。描边圆保留路径半径，实心圆以外半径作笔宽。
+    for (const [file, radii] of [["CopperTop.GTL", [1000000, 1000000, 1250000]],
+      ["CopperBottom.GBL", [1000000]]]) {
+      const data = fs.readFileSync(path.join(dir, route, file), "utf8");
+      assert.match(data, /%ADD\d+C,3(?:\.0+)?\*%/, route);
+      const half = Array.from(data.matchAll(/G02X-?\d+Y-?\d+I(-?\d+)J0+D01\*/g), m => Number(m[1]));
+      assert.deepEqual(half.sort((a, b) => a - b), radii.flatMap(r => [-r, r]).sort((a, b) => a - b), route);
+    }
+  }
+});
+
 test("板级和封装零宽圆与矩形按缺省填充成面，显式空心圆仍有描边", {
   skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
 }, t => {
@@ -190,7 +368,7 @@ test("自定义锡膏盘内缩后两路正式表保留相同的整数端点和�
   assert.deepEqual(rings[0], rings[1]);
 });
 
-test("工程文本变量按同名工程隔离，板上属性及空值优先，两路保存展开后的标签", {
+test("同名工程变量优先于旧板属性，空值和嵌套引用按 KiCad 解析", {
   skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
 }, t => {
   const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
@@ -201,23 +379,54 @@ test("工程文本变量按同名工程隔离，板上属性及空值优先，�
   fs.writeFileSync(path.join(dir, "board.kicad_pro"), JSON.stringify({
     text_variables: {
       VERSION: "v2.0.3", BUILD: "${VERSION}/${ID}", ID: "project", EMPTY: "fallback",
-      NUMBER: 17, ["__proto__"]: "literal",
+      BLANK: "", NUMBER: 17, ["__proto__"]: "literal", REV: "1.1", REVISION: "unused",
     },
   }));
   for (const name of ["board", "alone"]) {
     const kicadPath = path.join(dir, name + ".kicad_pcb");
     fs.writeFileSync(kicadPath, `(kicad_pcb (version 20211014) (generator pcbnew)
+      (title_block (rev "header"))
       (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
       (setup) (property "ID" "board") (property "EMPTY" "") (net 0 "")
-      (gr_text "\${BUILD}:\${EMPTY}:\${UNKNOWN}:\${NUMBER}:\${__proto__}"
+      (property "BLANK" "old") (property "BOARD_ONLY" "kept") (property "REV" "1.0")
+      (gr_text "\${ID}:\${BUILD}:\${EMPTY}:\${BLANK}:\${BOARD_ONLY}:\${UNKNOWN}:\${NUMBER}:\${__proto__}:\${REV}:\${REVISION}"
         (at 8 4) (layer "F.SilkS") (effects (font (size 1 1)))))`);
     for (const route of ["lite", "v5"]) {
       const hqpcbxPath = path.join(dir, name + route + ".hqpcbx");
       if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
       else execFileSync(process.env.HQPCB_CLI, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
-      const expected = name === "board" ? "v2.0.3/board::${UNKNOWN}:${NUMBER}:literal"
-        : "${BUILD}::${UNKNOWN}:${NUMBER}:${__proto__}";
+      const expected = name === "board" ? "project:v2.0.3/project:fallback::kept:${UNKNOWN}:${NUMBER}:literal:1.1:header"
+        : "board:${BUILD}::old:kept:${UNKNOWN}:${NUMBER}:${__proto__}:1.0:header";
       assert.deepEqual(loadProject(hqpcbxPath).rows("graphic_label").map(r => r.text), [expected], route);
+    }
+  }
+});
+
+test("DATE、FILE 和 PROJECT 是普通变量，只有完整内建名读取标题栏和路径", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
+}, t => {
+  const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
+  const { convertKicadForGerber } = require(path.join(dist, "src/kicad/convert"));
+  const { loadProject } = require(path.join(dist, "orm"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-title-vars-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const kicadPath = path.join(dir, "sample.kicad_pcb");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator "pcbnew")
+    (title_block (date "2022-02-02"))
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user))
+    (setup) (net 0 "")
+    (gr_text "\${DATE}|\${ISSUE_DATE}|\${FILE}|\${FILENAME}|\${PROJECT}|\${PROJECTNAME}"
+      (at 8 4) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))))`);
+  for (const [name, variables, expected] of [
+    ["missing", {}, "${DATE}|2022-02-02|${FILE}|sample.kicad_pcb|${PROJECT}|sample"],
+    ["defined", { DATE: "custom", FILE: "", PROJECT: "${DATE}" }, "custom|2022-02-02||sample.kicad_pcb|custom|sample"],
+  ]) {
+    fs.writeFileSync(path.join(dir, "sample.kicad_pro"), JSON.stringify({ text_variables: variables }));
+    for (const route of ["lite", "v5"]) {
+      const hqpcbxPath = path.join(dir, name + route + ".hqpcbx");
+      if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath, refillZones: false });
+      else execFileSync(process.env.HQPCB_CLI, ["convert", kicadPath, hqpcbxPath, "--no-refill-zones"]);
+      assert.deepEqual(loadProject(hqpcbxPath).rows("graphic_label").map(r => r.text), [expected], name + route);
     }
   }
 });
@@ -470,15 +679,36 @@ test("KiCad 制造导入隔离热连接和孤岛策略，实际铜岛的修改�
     const project = loadProject(hqpcbxPath);
     const copper = inspectCopper(project);
     assert.deepEqual([copper.pours, copper.actual, copper.regions], [2, 2, 3]);
+    for (const pour of project.rows("copper_pour")) {
+      const props = JSON.parse(pour.properties_json);
+      for (const field of ["raw_geom_json", "fill_options_json", "fill_options"]) {
+        assert.ok(!Object.hasOwn(pour, field) && !Object.hasOwn(props, field), mode + " " + field);
+      }
+    }
     if (variant === "arc") {
       const arcs = project.rows("copper_pour_segment").filter(s => Number(s.segment_type) === 2);
       assert.equal(arcs.length, 2);
       for (const s of arcs) {
         assert.deepEqual([s.cx, s.cy, s.radius].map(Number), [12000000, -4000000, 4000000]);
-        // 同一逆时针半圆。CPR1 用有符号扫角，旧表用方向位。
-        if (Object.hasOwn(s, "clockwise")) assert.equal(Number(s.clockwise), 0);
-        else assert.equal(Number(s.sweep_angle_deg), 180);
+        assert.equal(Number(s.sweep_angle_deg), 180);
       }
+      // 还要经过桌面端的文本工程回读。直线的圆弧参数、缺省精度包均应恢复为 NULL。
+      const db = path.join(dir, mode + ".hqpcb");
+      execFileSync(process.env.HQPCB_CLI, ["convert", hqpcbxPath, db], { timeout: 60000 });
+      const counts = execFileSync("python3", ["-c", `
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+def count(table, where="1"):
+    return db.execute("select count(*) from " + table + " where " + where).fetchone()[0]
+print(json.dumps([
+    count("copper_pour_region"),
+    count("copper_pour_geometry", "precision_data is not null"),
+    count("copper_pour_segment", "segment_type=1 and (cx is not null or cy is not null or radius is not null or sweep_angle_deg is not null)"),
+    count("copper_pour_segment", "segment_type=2 and cx=12000000 and cy=-4000000 and radius=4000000 and sweep_angle_deg=180"),
+    count("copper_pour_segment")
+]))
+`, db], { encoding: "utf8" });
+      assert.deepEqual(JSON.parse(counts), [5, 0, 0, 2, project.rows("copper_pour_segment").length], mode);
     }
     assert.ok(project.rows("pad_geometry").every(p => !p.raw_geom_json && !p.fill_options_json));
     const files = exportFormalLayers(project, projectToGerberFiles, mode);

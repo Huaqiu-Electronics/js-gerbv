@@ -7,10 +7,70 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const opentype = require("opentype.js");
-const { addText } = require("../lib/add-text.js");
+const { addText, kicadStrokeSegments } = require("../lib/add-text.js");
 
 const probe = process.env.JSGERBV_KICAD_FT_PROBE || path.join(__dirname, "ft-kicad-outline");
 const family = "Outline fixture";
+
+test("KiCad quantizes the line anchor before mirroring a stroke glyph", () => {
+  // KiCad 10.0.8 B.SilkS plots of a single I at y=20 mm. Odd sizes expose
+  // truncation of both the baseline offset and the centered half-height.
+  const cases = [
+    [10, "left", "center", 1.5, 0.2, [9511279, -20683528, 9511279, -19183528]],
+    [15, "right", "center", 1.5, 0.2, [15488721, -20683528, 15488721, -19183528]],
+    [20, "center", "center", 1.000001, 0.150001, [19999999, -20454819, 19999999, -19454818]],
+    [25, "left", "top", 1.000001, 0.150001, [24663220, -21039819, 24663220, -20039818]],
+    [30, "right", "bottom", 1.000001, 0.150001, [30336779, -19869818, 30336779, -18869817]],
+  ];
+  for (const [x, align, valign, height, strokeWidth, expected] of cases) {
+    const segments = kicadStrokeSegments(x, -20, "I", {
+      layout: "kicad", mirrorX: true, align, valign, height, strokeWidth,
+    });
+    assert.deepEqual(segments.map(s => s.map(value => Math.round(value * 1e6))), [expected]);
+  }
+});
+
+test("KiCad knockout strokes use the declared pen for layout and the limited pen for the cutout", () => {
+  // Region bounds in nm from KiCad 10.0.8 plots of I at y=20 mm.
+  for (const [x, align, angle, mirrorX, height, charWidth, layoutStrokeWidth, expected] of [
+    [10, "left", 0, false, 3.5, 3.5, 1, [10616227, 12366227, -20390924, -15148410]],
+    [30, "left", 90, true, 3.5, 3.5, 1, [25148410, 30390924, -22366227, -20616227]],
+    [50, "left", 0, false, 3.5, 3.5, 0.875, [50533990, 52283990, -20397424, -15154910]],
+    [70, "right", 0, false, 4, 2, 0.8, [68303050, 69691938, -20158516, -14779236]],
+  ]) {
+    const opts = {
+      layout: "kicad", angle, mirrorX, height, charWidth, valign: "bottom",
+      align, strokeWidth: Math.min(height, charWidth) / 4,
+    };
+    const contours = [];
+    addText({ __drawContour: ring => contours.push(ring) }, x, -20, "I",
+      { ...opts, layoutStrokeWidth, inverted: true });
+    assert.equal(contours.length, 1);
+    const bounds = ["x", "y"].flatMap(axis => {
+      const values = contours[0].map(p => Math.round(p[axis] * 1e6));
+      return [Math.min(...values), Math.max(...values)];
+    });
+    assert.deepEqual(bounds, expected);
+    assert.deepEqual(kicadStrokeSegments(x, -20, "I", { ...opts, layoutStrokeWidth }),
+      kicadStrokeSegments(x, -20, "I", opts));
+  }
+});
+
+test("KiCad markup must close on the same line, including mirrored and rotated text", () => {
+  const strokes = (text) => kicadStrokeSegments(0, 0, text, {
+    layout: "kicad", height: 1, align: "right", mirrorX: true, angle: 90,
+  });
+  for (const prefix of ["~", "^", "_"]) {
+    // A newline ends the command search. Both braces remain visible glyphs.
+    const literal = [...prefix + "{A}"].reduce((sum, c) => sum + strokes(c).length, 0);
+    assert.equal(strokes(prefix + "{A\n}").length, literal);
+    assert.equal(strokes(prefix + "{A\r\n}").length, literal);
+    assert.equal(strokes(prefix + "{A}").length, strokes("A").length + Number(prefix === "~"));
+  }
+  // An incomplete opening does not suppress the following complete command.
+  assert.equal(strokes("~{A_{B}").length, strokes("~{A").length + strokes("B").length);
+  assert.equal(strokes("~{A_{B}}").length, strokes("A").length + strokes("B").length + 2);
+});
 
 test("KiCad outline subscripts and superscripts use reduced font outlines and preserve the following cursor", {
   skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
@@ -58,7 +118,7 @@ test("KiCad loads and draws macOS Helvetica TTC through FreeType", {
 
 // A tiny TrueType fixture independent of the host's fonts. opentype.js
 // writes CFF, so supply a quadratic glyf outline and legacy pair kerning.
-function quadraticFont(dir) {
+function quadraticFont(dir, withGpos = false) {
   const font = new opentype.Font({
     familyName: family, styleName: "Regular", unitsPerEm: 1000, ascender: 900, descender: -100,
     glyphs: [
@@ -82,6 +142,16 @@ function quadraticFont(dir) {
   ]);
   tables.loca = words(0, 0, tables.glyf.length / 2);
   tables.kern = words(0, 1, 0, 20, 1, 1, 6, 0, 0, 1, 1, -100);
+  if (withGpos) {
+    // DFLT/kern selects PairPos format 1, AA = -200 instead of legacy -100.
+    tables.GPOS = Buffer.concat([
+      words(1, 0, 10, 30, 44),
+      words(1), Buffer.from("DFLT"), words(8, 4, 0, 0, 0xffff, 1, 0),
+      words(1), Buffer.from("kern"), words(8, 0, 1, 0),
+      words(1, 4, 2, 0, 1, 8),
+      words(1, 12, 4, 0, 1, 18, 1, 1, 1, 1, 1, -200),
+    ]);
+  }
   const tags = Object.keys(tables).sort();
   const count = tags.length;
   const shift = Math.floor(Math.log2(count));
@@ -110,7 +180,7 @@ function quadraticFont(dir) {
   return file;
 }
 
-test("KiCad quadratic glyphs advance the integer cursor without adding placement offsets", {
+test("KiCad applies pair kerning through the integer cursor without shifting glyph outlines", {
   skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
 }, t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-pair-"));
@@ -119,7 +189,7 @@ test("KiCad quadratic glyphs advance the integer cursor without adding placement
   const dump = text => JSON.parse(execFileSync(probe, [file, text], { encoding: "utf8" }));
   const [plain] = dump("A");
   const [first, second] = dump("AA");
-  // KiCad 10.0.7 plots this 1 mm AA fixture at X100000000 and X100769853.
+  // The 1 mm AA fixture advances its KiCad IU cursor by 769853 nm per glyph.
   assert.equal(Math.round(first.advance * 1e6), 769853);
   assert.equal(second.advance, first.advance);
   // Truncate each 0.6 em advance separately, including half the pair's
@@ -127,7 +197,12 @@ test("KiCad quadratic glyphs advance the integer cursor without adding placement
   const advanceNm = em => Math.round(Math.trunc(em * 1433) * 1.4e6 / 1433);
   assert.equal(Math.round(plain.advance * 1e6), advanceNm(0.6));
   assert.equal(Math.round(second.advance * 1e6), advanceNm(0.55));
-  assert.deepEqual(first.contours, second.contours);
+  // KiCad 10.0.8 plots AA at x=10 mm with region starts 10000000 and
+  // 10769853 nm. Adding the placement offset would shift the second A.
+  assert.deepEqual(first.contours, plain.contours);
+  assert.deepEqual(second.contours, first.contours);
+  const dx = first.advance + second.contours[0][0][0] - first.contours[0][0][0];
+  assert.equal(Math.round(dx * 1e6), 10769853 - 10000000);
   const [arch] = first.contours;
   assert.deepEqual(arch[0], arch.at(-1));
   assert.ok(arch.some(([x, y]) => x > 0 && y < -0.5));
@@ -141,7 +216,85 @@ test("KiCad quadratic glyphs advance the integer cursor without adding placement
   }
 });
 
-function makeFont(dir, styleName) {
+test("KiCad legacy kerning profiles apply each pair once and isolate the shape cache", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-kern-"));
+  const prior = process.env.JSGERBV_KICAD_KERNING;
+  t.after(() => {
+    if (prior === undefined) delete process.env.JSGERBV_KICAD_KERNING;
+    else process.env.JSGERBV_KICAD_KERNING = prior;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const fontFile = quadraticFont(dir);
+  const [plain] = JSON.parse(execFileSync(probe, [fontFile, "A"]));
+  const glyphs = JSON.parse(execFileSync(probe, ["--kern-advance", fontFile, "AAA"]));
+  const advance = Math.trunc(0.5 * 1433) * 1.4 / 1433;
+  for (const g of glyphs.slice(0, 2)) {
+    assert.deepEqual(g.contours, plain.contours);
+    assert.equal(Math.round(g.advance * 1e6), Math.round(advance * 1e6));
+  }
+  assert.deepEqual(glyphs[2], plain);
+  function starts(mode) {
+    process.env.JSGERBV_KICAD_KERNING = mode;
+    const result = [];
+    addText({ __drawContour: ring => result.push(Math.round((ring[0].x - 10) * 1e6)) },
+      10, -10, "AA", {
+        layout: "kicad", fontFamily: family, fontFile, height: 1, charWidth: 1,
+        align: "left", valign: "bottom",
+      });
+    return result;
+  }
+  assert.deepEqual(starts("native"), [0, 769853]);
+  // Drawing truncates the world coordinate again at the nanometre boundary.
+  assert.deepEqual(starts("advance"), [0, Math.trunc(advance * 1e6)]);
+  assert.deepEqual(starts("native"), [0, 769853]);
+  assert.throws(() => starts("unknown"), /JSGERBV_KICAD_KERNING/);
+});
+
+test("KiCad advance profile preserves GPOS positioning when a legacy table also exists", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-gpos-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = quadraticFont(dir, true);
+  const native = JSON.parse(execFileSync(probe, [file, "AA"]));
+  const advance = JSON.parse(execFileSync(probe, ["--kern-advance", file, "AA"]));
+  assert.deepEqual(advance, native);
+  assert.deepEqual(native.map(g => Math.round(g.advance * 1e6)),
+    [0.4, 0.6].map(em => Math.round(Math.trunc(1433 * em) * 1.4e6 / 1433)));
+});
+
+test("KiCad measures outline tabs on the board and draws them from the aligned anchor", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-outline-tabs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = quadraticFont(dir);
+  // KiCad 10.0.8 Gerber region starts relative to the anchor, in nm.
+  // The same string measures differently as the anchor crosses a tab stop.
+  const cases = [
+    [10, "\tA", "center", true, [-2400000]],
+    [10, "A\tA", "center", false, [-1419609, 2400000]],
+    [10, "A\tA", "right", false, [-2839218, 2400000]],
+    [10.9, "A\tA", "right", true, [1939218, -2400000]],
+    [-10, "A\tA", "right", false, [-6039219, -2400000]],
+    [12, "A\tA", "right", false, [-3239218, 0]],
+    [10, "A\t\tA\t", "center", false, [-3400000, 2400000]],
+    [12, "A\tA\tA", "right", false, [-5639218, -2400000, 2400000]],
+  ];
+  for (const [x, text, align, mirrorX, expected] of cases) {
+    const starts = [];
+    addText({ __drawContour: ring => starts.push(Math.round((ring[0].x - x) * 1e6)) },
+      x, -10, text, {
+        layout: "kicad", fontFamily: family, fontFile, height: 1, charWidth: 1,
+        align, mirrorX, valign: "bottom",
+      });
+    assert.deepEqual(starts, expected, JSON.stringify({ x, text, align, mirrorX }));
+  }
+});
+
+function makeFont(dir, styleName, weight) {
   const outline = new opentype.Path();
   outline.moveTo(100, 0);
   outline.lineTo(100, 800);
@@ -174,10 +327,43 @@ function makeFont(dir, styleName) {
       new opentype.Glyph({ name: "T", unicode: 84, advanceWidth: 600, path: cross }),
     ],
   });
+  if (weight !== undefined) font.tables.os2.usWeightClass = weight;
   const file = path.join(dir, styleName + ".otf");
   fs.writeFileSync(file, Buffer.from(font.toArrayBuffer()));
   return file;
 }
+
+test("KiCad manufacturing font profile exposes the declared Black weight to both Fontconfig paths", {
+  skip: !process.env.KICAD_PYTHON,
+}, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-weight-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(__dirname, "kicad-manufacturing-fonts.conf");
+  // Use only the generated face. Prime the cache before enabling the profile
+  // so that the test exercises both the cache and direct scan paths.
+  for (const [weight, style, expected] of [
+    [900, "Regular", "Black"], [400, "Regular", "Regular"], [900, "Italic", "Italic"],
+  ]) {
+    const dir = fs.mkdtempSync(path.join(root, "face-"));
+    const file = makeFont(dir, style, weight);
+    const config = path.join(dir, "fonts.conf");
+    const write = include => fs.writeFileSync(config,
+      `<fontconfig><dir>${dir}</dir><cachedir>${root}/cache</cachedir>${include}</fontconfig>`);
+    function select(cmd) {
+      return execFileSync(cmd, ["-f", "%{file}|%{index}|%{weight}|%{style[0]}",
+        cmd === "fc-scan" ? file : family], {
+        env: { ...process.env, FONTCONFIG_FILE: config }, encoding: "utf8",
+      });
+    }
+    write("");
+    const before = select("fc-match");
+    assert.equal(before.split("|").pop(), style);
+    write(`<include>${profile}</include>`);
+    for (const cmd of ["fc-match", "fc-scan"]) {
+      assert.equal(select(cmd), before.slice(0, before.lastIndexOf("|") + 1) + expected, cmd);
+    }
+  }
+});
 
 test("KiCad keeps each shaped outline in a cluster, including zero-advance marks", {
   skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
@@ -189,6 +375,10 @@ test("KiCad keeps each shaped outline in a cluster, including zero-advance marks
   const glyphs = JSON.parse(execFileSync(probe, [file, "A\u0301A"], { encoding: "utf8" }));
   assert.equal(glyphs.length, 3);
   assert.ok(glyphs.every(glyph => glyph.contours.length > 0));
+  // A mark without explicit attachment anchors has no promised ink position,
+  // but it must not consume advance or change the following A's local outline.
+  assert.equal(glyphs[1].advance, 0);
+  assert.deepEqual(glyphs[2].contours, glyphs[0].contours);
 });
 
 test("KiCad missing italic changes the outline once and preserves shaped advances", {
@@ -332,6 +522,30 @@ test("KiCad passes only the current hollow glyph to the integer polygon kernel",
   assert.deepEqual(holes.map(h => h.length), [4]);
   assert.deepEqual(regions.map(r => r.clear), [false, false]);
   assert.deepEqual(regions[1].points.map(({ x, y }) => ({ x, y })), outer);
+});
+
+test("KiCad knockout keeps solid strokes and counters grouped by glyph, drawing dark regions only", {
+  skip: !fs.existsSync(probe) && "build scripts/ft-kicad-outline first",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-knockout-islands-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = makeFont(dir, "Regular");
+  for (const angle of [0, 90]) {
+    const output = [];
+    let calls = 0;
+    addText({ __drawContour: (points, clear) => output.push({ points, clear }) }, 10, -20, "TO", {
+      layout: "kicad", fontFile, fontFamily: family, height: 1.778, angle, mirrorX: true,
+      inverted: true, ttfHoleFill: "nolpc",
+      kicadKnockoutRegions(hull, glyphs) {
+        calls++;
+        assert.equal(hull.length, 4);
+        assert.deepEqual(glyphs.map(g => g.map(i => i.holes.length)), [[0, 0], [1]]);
+        return [hull, glyphs[1][0].holes[0]];
+      },
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(output.map(r => [r.points.length, r.clear]), [[4, false], [4, false]]);
+  }
 });
 
 test("KiCad centers before mirroring and truncates rotated glyphs in board coordinates", {

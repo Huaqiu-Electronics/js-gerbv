@@ -14,9 +14,11 @@ test("Allegro stick vertices use the declared board grid after placement", () =>
     });
     return lines;
   };
-  assert.deepEqual(strokes({ strokeGridMm: 0.0001 })[1], [0.0267, 0.5, 0.2, 0.0833, 0.09]);
+  assert.deepEqual(strokes({ strokeGridMm: 0.0001 })[1], [0.0267, 0.5, 0.2, 0.0833, 0.09, false]);
   assert.deepEqual(strokes({ strokeGridMm: 0.0001, mirrorX: true })[1],
-    [-0.0267, 0.5, -0.2, 0.0833, 0.09]);
+    [-0.0267, 0.5, -0.2, 0.0833, 0.09, false]);
+  assert.deepEqual(strokes({ strokeGridMm: 0.0001, clear: true })[1],
+    [0.0267, 0.5, 0.2, 0.0833, 0.09, true]);
   assert.deepEqual(strokes({}), strokes({ strokeGridMm: 0 }));
 });
 
