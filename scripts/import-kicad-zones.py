@@ -126,7 +126,7 @@ def main():
     parser.add_argument('--project', type=Path, help='same-revision .kicad_pro or legacy .pro (default next to PCB)')
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
     parser.add_argument('--plot-date', help='explicit manufacturing date for CURRENT_DATE (YYYY-MM-DD)')
-    parser.add_argument('--silk-text', choices=('saved', 'redraw'), help='board silkscreen outline source')
+    parser.add_argument('--silk-text', choices=('saved', 'redraw'), help='board and footprint silkscreen outline source')
     parser.add_argument('--archive-board', help='verified ZIP source, e.g. designs.zip!/pcb/Board.kicad_pcb')
     parser.add_argument('--standalone', action='store_true',
                         help='use KiCad settings for an independent PCB, optionally from --archive-board')

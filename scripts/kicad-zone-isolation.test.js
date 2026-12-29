@@ -685,6 +685,71 @@ test("显式板级丝印按完整文字与角度选取轮廓，孔和反白实�
   assert.equal(fs.readFileSync(pcb, "utf8"), source);
 });
 
+test("封装丝印只转换有效的图形文字和无边框文本框，缓存保持板坐标", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI || !process.env.KICAD_PYTHON,
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-footprint-silk-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pcb = path.join(dir, "fp.kicad_pcb");
+  const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
+  const { loadProject } = require(path.join(dist, "orm"));
+  const { projectToGerberFiles } = require(path.join(dist, "src/export/toGerbv"));
+  const helper = path.join(dist, "src/kicad/assets/refill_zones.py");
+  const options = { timeout: 90000, stdio: "pipe" };
+  const id = n => `(uuid "48bceea9-409a-454c-892a-28c64419e2${String(n).padStart(2, "0")}")`;
+  const glyph = (n, key, angle = 0) => `
+      ${id(n)} (effects (font (face "Arial") (size 1 1) (thickness 0.1)))
+      (render_cache "${key}" ${angle}
+        (polygon (pts (xy ${n} 2) (xy ${n + 1} 2) (xy ${n + 1} 3) (xy ${n} 3))))`;
+  // 对比不同封装内的同名文字。板坐标有意远离封装原点，以便识别重复放置。
+  const box = (n, text, key, border) => `(fp_text_box "${text}" (start 0 ${n}) (end 30 ${n + 3})
+    (layer "F.SilkS") (border ${border}) (stroke (width 0.1) (type solid)) ${glyph(n, key)})`;
+  const source = `(kicad_pcb (version 20241229) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (7 "B.SilkS" user))
+    (setup) (net 0 "")
+    (footprint "Rotated" (layer "F.Cu") ${id(1)} (at 70 40 90)
+      (fp_text user "A" (at 2 0 90) (layer "B.SilkS" knockout) ${glyph(10, "A", 90)})
+      (fp_text user "A" (at 4 0 90) (layer "B.SilkS") ${glyph(12, "A", 0)}))
+    (footprint "Boxes" (layer "F.Cu") ${id(2)} (at 40 50)
+      (fp_text reference "J1" (at 0 0) (layer "F.SilkS") ${glyph(14, "J1")})
+      (fp_text value "Port" (at 2 0) (layer "F.SilkS") ${glyph(16, "Port")})
+      (fp_text user "A" (at 4 0) (layer "F.SilkS") ${glyph(18, "A")})
+      ${box(20, "X\tY\\n", "X\tY", "no")}
+      ${box(24, "Border", "Border", "yes")}
+      ${box(28, "X\tZ", "X Z", "no")}
+      (fp_text user "Cu" (at 5 6) (layer "B.Cu") ${glyph(32, "Cu")})))`;
+  fs.writeFileSync(pcb, source);
+  fs.writeFileSync(path.join(dir, "fp.kicad_pro"), "{}");
+  const edit = path.join(dir, "edit");
+  execFileSync(process.env.KICAD_PYTHON, [helper, pcb, edit, "--editable"], options);
+  assert.equal(fs.readFileSync(path.join(edit, path.basename(pcb)), "utf8"), source);
+  assert.throws(() => execFileSync(process.env.KICAD_PYTHON,
+    [helper, pcb, path.join(dir, "bad"), "--editable", "--silk-text", "saved"], options));
+  for (const mode of ["saved", "redraw"]) {
+    const out = path.join(dir, mode);
+    execFileSync(process.env.KICAD_PYTHON, [path.join(__dirname, "import-kicad-zones.py"),
+      pcb, out, "--silk-text", mode], options);
+    for (const route of ["lite", "v5"]) {
+      const project = loadProject(path.join(out, route + ".hqpcbx"));
+      const areas = project.rows("area_figure").filter(row => row.figure_name === "kicad_silk_zone");
+      const saved = mode === "saved";
+      assert.equal(areas.length, saved ? 3 : 0, route);
+      // 仅保留一副矩形边框，匹配到的文字不得同时按本机字形重绘。
+      assert.equal(project.rows("graphic_path_segment").length, 4, route);
+      const labels = project.rows("graphic_label").map(row => row.text);
+      assert.ok(labels.includes("Border") && labels.includes("X\tZ"), route);
+      assert.equal(labels.filter(text => text === "A").length, saved ? 1 : 3, route);
+      const files = exportFormalLayers(project, projectToGerberFiles, route);
+      const film = name => files.find(f => f.name === name).data.toString();
+      const top = film("SilkTop.GTO");
+      assert.equal(top.includes("X18000000Y-2000000D"), saved);
+      assert.equal(top.includes("X20000000Y-2000000D"), saved);
+      assert.equal(film("SilkBottom.GBO").includes("X10000000Y-2000000D"), saved);
+    }
+  }
+  assert.equal(fs.readFileSync(pcb, "utf8"), source);
+});
+
 test("板级铜层文本框按绘制角度和分行后的文字选取字形，轮廓保持板坐标", {
   skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
 }, t => {

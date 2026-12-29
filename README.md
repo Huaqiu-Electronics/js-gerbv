@@ -349,14 +349,16 @@ node scripts/check-kicad-copper.js out/lite.hqpcbx out/v5.hqpcbx board.kicad_pcb
 python3 scripts/compare-kicad-gerber.py board.kicad_pcb out --both --report out/both.json
 ```
 
-板级丝印文字默认按本机字体重绘。需要使用源板保存的轮廓时，Lite 的 `kicad-gerber` 和 V5 的 `convert` 均可显式指定 `--kicad-silk-text saved`。Lite API 对应 `refillZones: { silkText: "saved" }`。两端都在制造重铺的私有副本中执行。省略或指定 `redraw` 保留重新排版行为。该选项不能与编辑导入或 `--no-refill-zones` 混用。
+板级和封装丝印文字默认按本机字体重绘。需要使用源板保存的轮廓时，Lite 的 `kicad-gerber` 和 V5 的 `convert` 均可显式指定 `--kicad-silk-text saved`。Lite API 对应 `refillZones: { silkText: "saved" }`。两端都在制造重铺的私有副本中执行。省略或指定 `redraw` 保留重新排版行为。该选项不能与编辑导入或 `--no-refill-zones` 混用。
 
 ```sh
 python3 scripts/import-kicad-zones.py board.kicad_pcb out-silk --silk-text saved
 node scripts/check-kicad-copper.js out-silk/lite.hqpcbx out-silk/v5.hqpcbx board.kicad_pcb --silk-text saved
 ```
 
-只对正反丝印上的板级 `gr_text` 处理 `render_cache`。按对象标识匹配原板文字，检查展开后的完整字符串（含末尾换行）和绘制角度。匹配失败或缺少轮廓时仍走原文字路径。每个字形的第一组点为外环，后续点组为孔。反白字先按板坐标建立旋转外框，再扣除字形。各岛和孔经非铜层面写入正式表。铜区、阻焊、封装文字和文本框沿用既有处理。该选项不会根据字体是否存在或比对分数自动启用。源板轮廓可能来自较早的字体版本，应将选项与实测结果一同记录。
+正反丝印支持板级 `gr_text`、封装图形文字 `fp_text user` 和无边框 `fp_text_box` 的 `render_cache`。按归属、类型和对象标识匹配，逐字核对 KiCad 展开后的完整字符串和绘制角度。文本框按 KiCad 分行结果核对，保留制表符。缺少轮廓或不匹配时仍走原文字路径。位号、数值、带边框的文本框、铜区和阻焊沿用既有处理。
+
+每个字形的第一组点为外环，后续点组为孔。反白字先建立旋转外框，再扣除字形。封装缓存已含平移、旋转和镜像，按板坐标将各岛和孔作为非铜层面写入正式表。该选项不会根据字体是否存在或比对分数自动启用。源板轮廓可能来自较早的字体版本，应将选项与实测结果一同记录。
 
 铜区成面、同层分岛及热焊盘连接在导入侧处理。已有填充按实际轮廓保存，单个铜区同层的各岛共用 ACTUAL，导出只读取正式几何表。禁止按外观猜测热桥、补岛或从参考 Gerber 反推输入。
 
