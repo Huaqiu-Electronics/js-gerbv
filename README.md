@@ -349,6 +349,15 @@ node scripts/check-kicad-copper.js out/lite.hqpcbx out/v5.hqpcbx board.kicad_pcb
 python3 scripts/compare-kicad-gerber.py board.kicad_pcb out --both --report out/both.json
 ```
 
+板级丝印文字默认按本机字体重绘。需要使用源板保存的轮廓时，Lite 的 `kicad-gerber` 和 V5 的 `convert` 均可显式指定 `--kicad-silk-text saved`。Lite API 对应 `refillZones: { silkText: "saved" }`。两端都在制造重铺的私有副本中执行。省略或指定 `redraw` 保留重新排版行为。该选项不能与编辑导入或 `--no-refill-zones` 混用。
+
+```sh
+python3 scripts/import-kicad-zones.py board.kicad_pcb out-silk --silk-text saved
+node scripts/check-kicad-copper.js out-silk/lite.hqpcbx out-silk/v5.hqpcbx board.kicad_pcb --silk-text saved
+```
+
+只对正反丝印上的板级 `gr_text` 处理 `render_cache`。按对象标识匹配原板文字，检查展开后的完整字符串（含末尾换行）和绘制角度。匹配失败或缺少轮廓时仍走原文字路径。每个字形的第一组点为外环，后续点组为孔。反白字先按板坐标建立旋转外框，再扣除字形。各岛和孔经非铜层面写入正式表。铜区、阻焊、封装文字和文本框沿用既有处理。该选项不会根据字体是否存在或比对分数自动启用。源板轮廓可能来自较早的字体版本，应将选项与实测结果一同记录。
+
 铜区成面、同层分岛及热焊盘连接在导入侧处理。已有填充按实际轮廓保存，单个铜区同层的各岛共用 ACTUAL，导出只读取正式几何表。禁止按外观猜测热桥、补岛或从参考 Gerber 反推输入。
 
 整板重铺确认某铜区没有实际岛时，制造导入保留 BASE 边界，清除旧填充，并且只在临时副本中移除该区 `fill` 的直接 `yes` 标记。这样 V5 不会把空区当作缺少缓存再单独补铺。热桥、分岛、网格选项及编辑态设置保持不变。未参与重铺的铜区保留原始内容。对附有 HQPCBX 回读数据的记录，发布前还要核对两路铜岛和分组等几何结果，避免重叠铜岛在逐层图像比较中漏检。见 [0238 和 0542 的双路回读对照](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#整板重铺后空区的双路回读)。
@@ -694,6 +703,20 @@ KiCad 请求斜体而匹配的字体族缺少该样式时，探针在 HarfBuzz �
 KiCad 反白笔画字使用正式文字表里的声明笔宽定位。Lite 将它作为内存参数 `layoutStrokeWidth` 传入，挖空轮廓和外框边距使用限宽后的 `strokeWidth`。例如字宽和字高均为 3.5 mm、声明笔宽为 1 mm 时，定位用 1 mm，挖空用 0.875 mm。省略排版笔宽时，两者均使用 `strokeWidth`。
 
 KiCad 字形探针在镜像、旋转和取整前，按 FreeType 原轮廓方向和各闭环绕向标记实心笔画。孔归入包含首顶点的第一个外环，无归属的轮廓独立保留。这样交叠的同向笔画仍是独立实心轮廓。修改探针源码后请重新编译，再构建 Lite。
+
+KiCad 反白轮廓字按字形保留外环和内孔。两条出片路径共用 Lite 的 `kicadKnockoutRegions`，先在整数纳米坐标中逐字处理字孔，再从反白框扣除笔画的并集。相减后重新分岛，保留切口在共线边上的交点，逐岛把孔接回所属外环。只输出局部实心区域，避免清除已有铜面。这个步骤只处理文字，铜区仍使用导入时转换好的分岛与实际填充面。
+
+[0305 反白字与 0016 字距复测](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#0305-和-0016-同配置重铺)分别记录了同目录 Gerber 的整层验收和本机 KiCad 的几何核对。缺少原始字体时，即使本机区域逐边一致，仍可能与随板出片不同。
+
+KiCad 字体集合与可变字体共用 `fontFaceIndex`。传递 Fontconfig 的完整索引，保留集合内字面编号和命名实例编号。轮廓、排版和合成粗斜体判断均区分字面。省略时取第 0 面，指定非零索引且 FreeType 无法读取时会报错。
+
+使用与重铺相同的 `FONTCONFIG_FILE`，从两份工程核对反白铜字。下例的 `OUT` 指向双路导入目录。
+
+```sh
+node scripts/check-kicad-knockout-fonts.js "$OUT/lite.hqpcbx" "$OUT/v5.hqpcbx"
+```
+
+输出按铜层和字体声明列出文字数量、实际文件摘要、字面索引、字族、样式和字重。两路选择不一致时命令失败。两路相同仍应检查 `exactFamily` 和实际样式。该字段只核对字体内部的字族名称，不能确认参考机的字体版本。脚本不读参考 Gerber，也不改变选字。若字库更新，需用同一配置重铺两路并核验整层，单独替换导出时的字形会留下旧的铺铜避让。
 
 不同 FreeType、HarfBuzz 版本可能影响轮廓和字距。macOS 上复现 KiCad 10.0.7 的出图环境时，可用下列命令改为链接该应用随附的动态库。生成的程序依赖该安装路径。修改探针后重新编译并构建使用它的 Lite 运行包。
 

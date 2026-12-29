@@ -314,13 +314,15 @@ if (require.main === module) {
     options: {
       project: { type: "string" }, rules: { type: "string" },
       "plot-date": { type: "string" }, "refill-zones": { type: "boolean" },
+      "silk-text": { type: "string" },
     },
   });
-  const refill = values.project !== undefined || values["refill-zones"] || values["plot-date"] !== undefined;
+  const refill = values.project !== undefined || values["refill-zones"] ||
+    values["plot-date"] !== undefined || values["silk-text"] !== undefined;
   if ((files.length !== 2 && files.length !== 3) ||
       (refill && files.length !== 3) || values.project === "" ||
       (values.rules !== undefined && (!refill || !values.rules))) {
-    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb [--refill-zones | --project 同提交工程 [--rules 规则]] [--plot-date YYYY-MM-DD]]");
+    console.error("用法  node scripts/check-kicad-copper.js lite.hqpcbx v5.hqpcbx [原板.kicad_pcb [--refill-zones | --project 同提交工程 [--rules 规则]] [--plot-date YYYY-MM-DD] [--silk-text saved|redraw]]");
     process.exitCode = 2;
   } else {
     const lite = process.env.KICAD100_LITE_ROOT || path.resolve(__dirname, "../../PCB_V5/lite");
@@ -328,7 +330,9 @@ if (require.main === module) {
     let expected;
     if (files.length === 3) {
       const src = path.resolve(lite, "dist/src/kicad");
-      expected = sourceForAudit(src, files.pop(), refill ? { ...values, plotDate: values["plot-date"] } : undefined);
+      expected = sourceForAudit(src, files.pop(), refill ? {
+        ...values, plotDate: values["plot-date"], silkText: values["silk-text"],
+      } : undefined);
     }
     const [a, b] = files.map(file => {
       const project = loadProject(path.resolve(file));

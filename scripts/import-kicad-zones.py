@@ -126,12 +126,13 @@ def main():
     parser.add_argument('--project', type=Path, help='same-revision .kicad_pro or legacy .pro (default next to PCB)')
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
     parser.add_argument('--plot-date', help='explicit manufacturing date for CURRENT_DATE (YYYY-MM-DD)')
+    parser.add_argument('--silk-text', choices=('saved', 'redraw'), help='board silkscreen outline source')
     parser.add_argument('--archive-board', help='verified ZIP source, e.g. designs.zip!/pcb/Board.kicad_pcb')
     parser.add_argument('--standalone', action='store_true',
                         help='use KiCad settings for an independent PCB, optionally from --archive-board')
     args = parser.parse_args()
     if args.direct and (args.project or args.rules or args.archive_board is not None or args.standalone
-                        or args.plot_date is not None):
+                        or args.plot_date is not None or args.silk_text is not None):
         parser.error('--direct cannot be combined with project or refill options')
     if args.standalone and (args.project or args.rules):
         parser.error('--standalone cannot be combined with --project or --rules')
@@ -170,6 +171,8 @@ def main():
             command.extend(['--kicad-rules', args.rules.absolute()])
         if args.plot_date is not None:
             command.extend(['--kicad-plot-date', args.plot_date])
+        if args.silk_text is not None:
+            command.extend(['--kicad-silk-text', args.silk_text])
         if args.direct:
             subprocess.run(command, env=env, check=True)
         else:

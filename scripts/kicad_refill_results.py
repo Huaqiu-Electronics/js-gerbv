@@ -122,15 +122,21 @@ def register_runs(root, manifest, results, write):
         record = dict(id=seq, board=source["包内 PCB 路径"], mode="project",
                       pcbSha256=inputs["pcb"], commit=source["固定提交"], inputs=inputs,
                       evidence=str(path.relative_to(root)), run=run)
+        if "silkText" in inputs:
+            if inputs["silkText"] not in ("saved", "redraw"):
+                raise ValueError(f"invalid silk text source for {seq}")
+            record["silkText"] = inputs["silkText"]
         if path.is_file():
             prior = json.loads(path.read_text(encoding="utf-8"))
             # A timed run must reproduce the selected manufacturing input.
             # Keep its provenance, but never copy scores or audits from an older output.
-            if any(k in prior for k in ("archiveInput", "plotDate", "fontConfig")):
+            if any(k in prior for k in ("archiveInput", "plotDate", "fontConfig", "silkText")):
                 if any(prior[k] != record[k] for k in ("id", "board", "commit", "pcbSha256")):
                     raise ValueError(f"selected source changed for {seq}")
                 if inputs.get("plotDate") != prior.get("plotDate"):
                     raise ValueError(f"wrong manufacturing date for {seq}")
+                if inputs.get("silkText", "redraw") != prior.get("silkText", "redraw"):
+                    raise ValueError(f"wrong silk text source for {seq}")
                 if "fontConfig" in prior:
                     if any(row.get("fontConfigSha256") != prior["fontConfig"]["sha256"] for row in rows):
                         raise ValueError(f"wrong manufacturing font configuration for {seq}")

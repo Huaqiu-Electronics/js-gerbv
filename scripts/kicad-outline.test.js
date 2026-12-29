@@ -8,9 +8,35 @@ const path = require("node:path");
 const test = require("node:test");
 const opentype = require("opentype.js");
 const { addText, kicadStrokeSegments } = require("../lib/add-text.js");
+const { inspect: inspectKnockoutFonts } = require("./check-kicad-knockout-fonts.js");
 
 const probe = process.env.JSGERBV_KICAD_FT_PROBE || path.join(__dirname, "ft-kicad-outline");
 const family = "Outline fixture";
+
+test("KiCad knockout audit records the selected face without treating a fallback as a match", () => {
+  const label = { layer_id: "1", is_inverted: "1", is_use_ttfonts: "1", font_id: "0",
+    font_family: "Example", is_bold: "1", is_italic: "0" };
+  const rows = {
+    layer: [{ layer_id: "1", is_conductor: "1" }, { layer_id: "2", is_conductor: "0" }],
+    graphic_label: [label, label, { ...label, layer_id: "2" }, { ...label, is_inverted: "0" },
+      { ...label, is_use_ttfonts: "0" }, { ...label, font_id: "5", is_bold: "0" }],
+  };
+  const resolver = {
+    resolveProjectFontFile: (_, { fontId }) => fontId === 5 ? "embedded" : null,
+    resolveKicadPlotFont(name, style) {
+      assert.equal(name, label.font_family);
+      assert.deepEqual(style, { bold: true, italic: false });
+      return { file: "fallback", faceIndex: 327680 };
+    },
+  };
+  const audit = inspectKnockoutFonts({ rows: key => rows[key] }, resolver, (file, index) => ({
+    index, families: file === "embedded" ? ["example"] : ["Example Text"],
+  }));
+  assert.equal(audit.length, 2);
+  const substitute = audit.find(row => row.source === "fontconfig");
+  assert.deepEqual([substitute.count, substitute.exactFamily, substitute.face.index], [2, false, 327680]);
+  assert.equal(audit.find(row => row.source === "project").exactFamily, true);
+});
 
 test("KiCad quantizes the line anchor before mirroring a stroke glyph", () => {
   // KiCad 10.0.8 B.SilkS plots of a single I at y=20 mm. Odd sizes expose
@@ -114,6 +140,55 @@ test("KiCad loads and draws macOS Helvetica TTC through FreeType", {
   addText(image, 0, 0, "A", { height: 1.5, layout: "kicad", fontFile: helvetica });
   assert.ok(image.__lastTextBounds.width > 0);
   assert.ok(contours.length > 0);
+});
+
+// A single file may contain several faces or named variable-font instances.
+// Check both the selected glyph and the synthetic style after changing faces.
+for (const [kind, fontFile] of [
+  ["collection", helvetica],
+  ["variable font", "/System/Library/Fonts/SFNSMono.ttf"],
+]) {
+  test(`KiCad knockout uses the selected ${kind} index across weight changes`, {
+    skip: !fs.existsSync(probe) ? "build scripts/ft-kicad-outline first"
+      : !fs.existsSync(fontFile) && "macOS font is unavailable",
+  }, () => {
+    const faces = execFileSync("fc-scan", ["-f", "%{index}\t%{family[0]}\t%{style[0]}\n", fontFile],
+      { encoding: "utf8" }).trim().split("\n").map(line => line.split("\t"));
+    const [normal, name] = faces.find(row => row[2] === "Regular");
+    const [heavy] = faces.find(row => row[1] === name && row[2] === "Bold");
+    assert.notEqual(normal, heavy);
+    if (kind === "variable font") assert.ok(Number(heavy) >= 65536);
+    function knockout(index, bold) {
+      let ink;
+      addText({ __drawContour() {} }, 0, 0, "I", {
+        layout: "kicad", height: 1, valign: "baseline", inverted: true, mirrorX: true,
+        fontFamily: name, fontFile, fontFaceIndex: Number(index), bold,
+        kicadKnockoutRegions(hull, glyphs) {
+          ink = glyphs[0].flatMap(p => p.outer.map(v => Math.round(v.x * 1e6)));
+          return [hull];
+        },
+      });
+      return Math.max(...ink) - Math.min(...ink);
+    }
+    for (const [index, bold] of [[normal, true], [heavy, true], [normal, false], [heavy, true]]) {
+      const style = bold && index === normal ? ["--embolden"] : [];
+      const [glyph] = JSON.parse(execFileSync(probe, [...style, "--face", index, fontFile, "I"]));
+      const xs = glyph.contours.flat().map(([x]) => Math.trunc(-x * 1e6));
+      assert.equal(knockout(index, bold), Math.max(...xs) - Math.min(...xs), index);
+    }
+  });
+}
+
+test("KiCad rejects invalid face indices without silently drawing the default face", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-face-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = makeFont(dir, "Regular");
+  const draw = fontFaceIndex => addText({ __drawContour() {} }, 0, 0, "A", {
+    layout: "kicad", fontFile, fontFaceIndex, height: 1,
+  });
+  for (const index of [-1, 0.5, 0x80000000]) assert.throws(() => draw(index), /fontFaceIndex/);
+  // The generated file contains a single face.
+  assert.throws(() => draw(1), /Cannot load KiCad font face 1/);
 });
 
 // A tiny TrueType fixture independent of the host's fonts. opentype.js

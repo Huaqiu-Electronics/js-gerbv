@@ -11,9 +11,10 @@ const { values } = require("node:util").parseArgs({
   options: {
     direct: { type: "boolean" }, "kicad-project": { type: "string" },
     "kicad-rules": { type: "string" }, "kicad-plot-date": { type: "string" },
+    "kicad-silk-text": { type: "string" },
   },
 });
-if (values.direct && ["kicad-project", "kicad-rules", "kicad-plot-date"].some(key => values[key] !== undefined)) {
+if (values.direct && ["kicad-project", "kicad-rules", "kicad-plot-date", "kicad-silk-text"].some(key => values[key] !== undefined)) {
   throw new Error("--direct cannot be combined with project or refill options");
 }
 const root = path.resolve(__dirname, "../../PCB_V5");
@@ -30,6 +31,7 @@ convertKicadForGerber({
   hqpcbxPath: lite,
   refillZones: values.direct ? false : {
     project: values["kicad-project"], rules: values["kicad-rules"], plotDate: values["kicad-plot-date"],
+    silkText: values["kicad-silk-text"],
   },
 });
 const refillArgs = values.direct ? ["--no-refill-zones"] : ["--refill-zones", ...options];

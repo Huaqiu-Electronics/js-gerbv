@@ -156,6 +156,31 @@ class RefillPriority(unittest.TestCase):
             self.assertEqual(repeat[key], original[key])
         self.assertEqual(publish_refills(*self.args), {"0001": "standalone"})
 
+    def test_saved_silk_requires_a_matching_choice_on_both_paths(self):
+        def measure(tag, mode):
+            self.measure(tag, "silk")
+            result = self.results / f"0001.{tag}.json"
+            row = json.loads(result.read_text())
+            if mode is not None:
+                row["inputs"]["silkText"] = mode
+            result.write_text(encode(row))
+
+        for tag in ("lite", "v5"):
+            measure(tag, "saved")
+        register_runs(*self.args)
+        path = self.results.parent / "verified-refills/0001.json"
+        pinned = json.loads(path.read_text())
+        self.assertEqual(pinned["silkText"], "saved")
+        for mode in (None, "redraw", "auto"):
+            measure("lite", mode)
+            with self.assertRaisesRegex(ValueError, "inputs differ"):
+                register_runs(*self.args)
+            measure("v5", mode)
+            with self.assertRaisesRegex(ValueError, "silk text source"):
+                register_runs(*self.args)
+            self.assertEqual(json.loads(path.read_text()), pinned)
+            measure("v5", "saved")
+
     def test_pinned_font_config_is_required_on_both_paths(self):
         for tag in ("lite", "v5"):
             self.measure(tag, "first")

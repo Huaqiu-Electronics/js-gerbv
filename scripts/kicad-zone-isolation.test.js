@@ -619,6 +619,72 @@ function exportFormalLayers(project, exportFiles, route) {
   return files;
 }
 
+test("显式板级丝印按完整文字与角度选取轮廓，孔和反白实心岛经正式面表回读", {
+  skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI || !process.env.KICAD_PYTHON,
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-saved-silk-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pcb = path.join(dir, "silk.kicad_pcb");
+  const command = path.join(__dirname, "import-kicad-zones.py");
+  const dist = path.resolve(process.env.KICAD100_LITE_ROOT, "dist");
+  const { loadProject } = require(path.join(dist, "orm"));
+  const { projectToGerberFiles } = require(path.join(dist, "src/export/toGerbv"));
+  const options = { timeout: 90000, stdio: "pipe" };
+  // 缓存点已经是板坐标。镜像或旋转后的字形不得再套一次位置变换。
+  const text = (id, layer, label, key, angle, cachedAngle) => `
+    (gr_text "${label}" (at ${50 + id} 12 ${angle}) (layer ${layer})
+      (uuid "00d310ab-a82b-4d90-b739-213662e7100${id}")
+      (effects (font (face "Arial") (size 0.9 0.9) (thickness 0.1)) (justify mirror))
+      (render_cache "${key}" ${cachedAngle}
+        (polygon (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8))
+                 (pts (xy 3 3) (xy 3 7) (xy 7 7) (xy 7 3)))))`;
+  const source = `(kicad_pcb (version 20241229) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (7 "B.SilkS" user))
+    (setup) (net 0 "")
+    ${text(1, '"F.SilkS"', "O\\n", "O\\n", 0, 0)}
+    ${text(2, '"B.SilkS" knockout', "O", "O", 90, 90)}
+    ${text(3, '"F.SilkS"', "O\\n", "O", 0, 0)}
+    ${text(4, '"B.SilkS"', "O", "O", 90, 0)}
+    ${text(5, '"F.Cu"', "O", "O", 0, 0)})`;
+  fs.writeFileSync(pcb, source);
+  fs.writeFileSync(path.join(dir, "silk.kicad_pro"), "{}");
+  for (const bad of [["--direct", "--silk-text", "saved"], ["--silk-text", "auto"]]) {
+    assert.throws(() => execFileSync(process.env.KICAD_PYTHON, [command, pcb, path.join(dir, "bad"), ...bad], options));
+    assert.ok(!fs.existsSync(path.join(dir, "bad")));
+  }
+  for (const mode of ["saved", "redraw"]) {
+    const out = path.join(dir, mode);
+    execFileSync(process.env.KICAD_PYTHON, [command, pcb, out, "--silk-text", mode], options);
+    for (const route of ["lite", "v5"]) {
+      const project = loadProject(path.join(out, route + ".hqpcbx"));
+      const areas = project.rows("area_figure").filter(row => row.figure_name === "kicad_silk_zone");
+      assert.equal(areas.length, mode === "saved" ? 3 : 0, route);
+      const files = exportFormalLayers(project, projectToGerberFiles, route);
+      // 在每个实心区域内用奇偶规则核对孔、实心岛和反白框，远离边界取样。
+      function dark(name, x, y) {
+        const film = files.find(file => file.name === name).data.toString();
+        return [...film.matchAll(/G36\*([\s\S]*?)G37\*/g)].some(([, region]) => {
+          const ring = [...region.matchAll(/X(-?\d+)Y(-?\d+)D0[12]\*/g)].map(m => [+m[1] / 1e6, -m[2] / 1e6]);
+          let inside = false;
+          for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+            const [a, b] = ring[i], [c, d] = ring[j];
+            if ((b > y) !== (d > y) && x < a + (c - a) * (y - b) / (d - b)) inside = !inside;
+          }
+          return inside;
+        });
+      }
+      const saved = mode === "saved";
+      assert.equal(dark("SilkTop.GTO", 2.5, 5), saved);
+      assert.equal(dark("SilkTop.GTO", 5, 5), false);
+      assert.equal(dark("SilkBottom.GBO", 1.95, 5), saved);
+      assert.equal(dark("SilkBottom.GBO", 2.5, 5), false);
+      assert.equal(dark("SilkBottom.GBO", 5, 5), saved);
+      assert.equal(dark("CopperTop.GTL", 2.5, 5), false);
+    }
+  }
+  assert.equal(fs.readFileSync(pcb, "utf8"), source);
+});
+
 test("板级铜层文本框按绘制角度和分行后的文字选取字形，轮廓保持板坐标", {
   skip: !process.env.KICAD100_LITE_ROOT || !process.env.HQPCB_CLI,
 }, t => {
