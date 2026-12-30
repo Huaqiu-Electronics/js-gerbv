@@ -333,7 +333,7 @@ python3 scripts/kicad_fontconfig.py "$FC_ARCHIVE" "$NEW_PROFILE" \
 FONTCONFIG_FILE="$NEW_PROFILE/fonts.conf" python3 scripts/import-kicad-zones.py "$BOARD" "$NEW_RUN"
 ```
 
-[0305 和 0016 的重铺、字形及轮廓工具对照](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#0305-和-0016-同配置重铺)保留实测值和各自的输入记录。参考 Gerber 只用于验收。
+[0305 反白铜字](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#0305-反白铜字与-sitka-粗体)和 [0016 字距](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#0305-和-0016-同配置重铺)分别记录了重铺输入与实测值。参考 Gerber 只用于验收。
 
 [最接近 PASS 的工程](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/timed-final/closest-to-pass.json)随主表更新。先按 Lite、V5 未通过的物理层并集数量升序，再按最大超限像素数、板号升序。每块板标明采用的工程重铺、独立板重铺或原板数据。显著差等于门槛时仍保留在队列中。[第 291–310 块](../PCB_V5/temp-samples/PCB_Gerber_1000/Kicad-Min-Zone-291-310.md)、[第 311–330 块](../PCB_V5/temp-samples/PCB_Gerber_1000/Kicad-Min-Zone-311-330.md)、[第 331–350 块](../PCB_V5/temp-samples/PCB_Gerber_1000/Kicad-Min-Zone-331-350.md)和[第 351–370 块](../PCB_V5/temp-samples/PCB_Gerber_1000/Kicad-Min-Zone-351-370.md)记录了新增重铺结果及已有重铺工程的复查。
 
@@ -350,6 +350,8 @@ python3 scripts/compare-kicad-gerber.py board.kicad_pcb out --both --report out/
 ```
 
 板级和封装丝印文字默认按本机字体重绘。需要使用源板保存的轮廓时，Lite 的 `kicad-gerber` 和 V5 的 `convert` 均可显式指定 `--kicad-silk-text saved`。Lite API 对应 `refillZones: { silkText: "saved" }`。两端都在制造重铺的私有副本中执行。省略或指定 `redraw` 保留重新排版行为。该选项不能与编辑导入或 `--no-refill-zones` 混用。
+
+[0720 与 0077 丝印复测](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#0720-和-0077-丝印重绘)使用同一份[制造字体配置](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/silk-redraw-20261230/production/fonts.conf)和 `--silk-text redraw`。两路从原始文字和同提交工程重新铺铜、转换并出片。复跑时应核对字体文件 SHA-256 和完整字面索引。即使版本号相同，字形的网格对齐指令也可能不同。字体只保存在本机私有缓存，报告中记录[文件摘要和来源](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/silk-redraw-20261230/production/sources.json)。
 
 ```sh
 python3 scripts/import-kicad-zones.py board.kicad_pcb out-silk --silk-text saved
@@ -708,7 +710,7 @@ KiCad 字形探针在镜像、旋转和取整前，按 FreeType 原轮廓方向�
 
 KiCad 反白轮廓字按字形保留外环和内孔。两条出片路径共用 Lite 的 `kicadKnockoutRegions`，先在整数纳米坐标中逐字处理字孔，再从反白框扣除笔画的并集。相减后重新分岛，保留切口在共线边上的交点，逐岛把孔接回所属外环。只输出局部实心区域，避免清除已有铜面。这个步骤只处理文字，铜区仍使用导入时转换好的分岛与实际填充面。
 
-[0305 反白字与 0016 字距复测](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#0305-和-0016-同配置重铺)分别记录了同目录 Gerber 的整层验收和本机 KiCad 的几何核对。缺少原始字体时，即使本机区域逐边一致，仍可能与随板出片不同。
+核对反白铜字时，将同目录 Gerber 的整层验收和本机 KiCad 的几何核对分开记录。若两路和本机 KiCad 共用同一替代字体，即使区域逐边一致，仍可能与随板出片不同。
 
 KiCad 字体集合与可变字体共用 `fontFaceIndex`。传递 Fontconfig 的完整索引，保留集合内字面编号和命名实例编号。轮廓、排版和合成粗斜体判断均区分字面。省略时取第 0 面，指定非零索引且 FreeType 无法读取时会报错。
 
@@ -719,6 +721,8 @@ node scripts/check-kicad-knockout-fonts.js "$OUT/lite.hqpcbx" "$OUT/v5.hqpcbx"
 ```
 
 输出按铜层和字体声明列出文字数量、实际文件摘要、字面索引、字族、样式和字重。两路选择不一致时命令失败。两路相同仍应检查 `exactFamily` 和实际样式。该字段只核对字体内部的字族名称，不能确认参考机的字体版本。脚本不读参考 Gerber，也不改变选字。若字库更新，需用同一配置重铺两路并核验整层，单独替换导出时的字形会留下旧的铺铜避让。
+
+[0305 的制造配置](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/sitka-ttc-20261229/fonts.conf)在原字库上增加一个私有目录。原板声明 `Sitka:style=Bold`，Fontconfig 从 `SitkaB.ttc` 1.10 选出 Sitka Text Bold，集合索引为 1。两路重新铺铜后，[底铜显著差](../PCB_V5/temp-samples/PCB_Gerber_1000/REPORT_Kicad1000_NOTES.md#0305-反白铜字与-sitka-粗体)从 118.2661 降为 0 mm²。字体文件未随仓库分发。换机或清理缓存后，复测需恢复有权使用的同摘要文件，按[登记记录](../PCB_V5/temp-samples/PCB_Gerber_1000/_dual_work/verified-refills/0305.json)核对实际字面、配置与字距模式。
 
 不同 FreeType、HarfBuzz 版本可能影响轮廓和字距。macOS 上复现 KiCad 10.0.7 的出图环境时，可用下列命令改为链接该应用随附的动态库。生成的程序依赖该安装路径。修改探针后重新编译并构建使用它的 Lite 运行包。
 

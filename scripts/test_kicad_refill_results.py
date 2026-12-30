@@ -106,6 +106,23 @@ class RefillPriority(unittest.TestCase):
         self.assertEqual((row["seq"], row["mode"], row["maxExcessPixels"]), ("0001", "project", 29500))
         self.assertIn("| 0001 | 工程重铺 | 1 | B.Cu | 3.0000 | 3.0000 | 2.9500 |", lines)
 
+    def test_last_silk_pass_clears_both_queues_and_keeps_copper_ranking(self):
+        paired = {
+            ("0001", "F.Cu"): {"lite": (True, .0494), "v5": (True, .0494)},
+            ("0001", "B Silk"): {"lite": (True, 0), "v5": (False, 1.0)},
+        }
+        modes = {"0001": "project"}
+        before = manufacturing_progress(self.results, paired, modes, Path.write_text)
+        self.assertIn("## 最接近 PASS 的工程", before)
+        self.assertTrue(json.loads((self.results / "closest-to-pass.json").read_text()))
+        paired["0001", "B Silk"]["v5"] = (True, 0)
+        after = manufacturing_progress(self.results, paired, modes, Path.write_text)
+        self.assertIn("## 整板验收", after)
+        self.assertFalse(any("超限最多的层" in line for line in after))
+        self.assertIn("| 0001 | F.Cu | 工程重铺 | 0.0494 | 0.0494 |", after)
+        for filename in ("closest-to-pass.json", "remaining-copper.json"):
+            self.assertEqual(json.loads((self.results / filename).read_text()), [])
+
     def test_queue_counts_union_of_failed_layers_and_uses_exclusive_limits(self):
         paired = {
             ("0005", "F.Cu"): {"lite": (False, .05), "v5": (True, 0)},

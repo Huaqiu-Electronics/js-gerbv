@@ -228,20 +228,27 @@ def manufacturing_progress(results, paired, modes, write):
               for (seq, layer), pair in paired.items() if layer.endswith(".Cu")]
     copper.sort(key=lambda x: (-max(x[2:]), x[0], x[1]))
     counts = Counter(modes.values())
-    lines = ["", "## 最接近 PASS 的工程", "",
-             f"[全部 {len(nearest)} 块未达标工程](_dual_work/timed-final/closest-to-pass.json)"
-             "按两路未达标层的并集数量、最大超限面积、板号升序排列。"
-             "整板沿用主表选定的重铺或原板结果。等于门槛也未通过。", "",
-             "| 板号 | 采用数据 | 未达标层数 | 超限最多的层 | Lite mm² | V5 mm² | 超限 mm² |",
-             "|---|---|---:|---|---:|---:|---:|"]
+    if nearest:
+        lines = ["", "## 最接近 PASS 的工程", "",
+                 f"[全部 {len(nearest)} 块未达标工程](_dual_work/timed-final/closest-to-pass.json)"
+                 "按两路未达标层的并集数量、最大超限面积、板号升序排列。"
+                 "整板沿用主表选定的重铺或原板结果。等于门槛也未通过。", "",
+                 "| 板号 | 采用数据 | 未达标层数 | 超限最多的层 | Lite mm² | V5 mm² | 超限 mm² |",
+                 "|---|---|---:|---|---:|---:|---:|"]
+    else:
+        lines = ["", "## 整板验收", "",
+                 "本次已比对的层中，[未达标工程清单](_dual_work/timed-final/closest-to-pass.json)为空。"
+                 "达标按显著差阈值判定，仍可能存在零散像素或轮廓差异。"]
     for row in nearest[:10]:
         seq, worst = row["seq"], row["layers"][0]
         lines.append(f"| {seq} | {names[modes.get(seq)]} | {row['failedLayers']} | {worst['layer']} | "
                      f"{worst['litePixels']/10000:.4f} | {worst['v5Pixels']/10000:.4f} | "
                      f"{row['maxExcessPixels']/10000:.4f} |")
+    copper_status = (f"目前有 [{len(queue)} 板铜层未达标](_dual_work/timed-final/remaining-copper.json)。"
+                     if queue else "[未达标铜层清单](_dual_work/timed-final/remaining-copper.json)为空。")
     lines += ["", "## 铜层显著差前五", "",
              f"工程重铺 {counts['project']} 板，独立板重铺 {counts['standalone']} 板。"
-             f"目前有 [{len(queue)} 板铜层未达标](_dual_work/timed-final/remaining-copper.json)。"
+             f"{copper_status}"
              "以下按两路对同目录 Gerber 的较大显著差降序排列，同板可有多层。", "",
              "| 板号 | 层 | 采用数据 | Lite mm² | V5 mm² |", "|---|---|---|---:|---:|"]
     for seq, layer, lite, v5 in copper[:5]:
