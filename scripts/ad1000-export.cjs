@@ -1,0 +1,137 @@
+"use strict";
+// 每次只处理一个工程的一条通路。此进程不读取样例的 Gerber 目录。
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const os = require("node:os");
+const { execFileSync } = require("node:child_process");
+
+const [boards, dest, id, route] = process.argv.slice(2);
+if (process.argv.length !== 6 || !/^AD\d{4}$/.test(id) || !/^(lite|v5)(_ascii)?$/.test(route))
+  throw Error("boards output ADxxxx lite|lite_ascii|v5|v5_ascii");
+const v5 = path.resolve(__dirname, "../../PCB_V5");
+const dist = path.resolve(process.env.AD1000_DIST || path.join(v5, "lite/dist"));
+const load = file => require(path.join(dist, file));
+const { loadProject } = load("orm");
+const { projectToGerberFiles } = load("src/export/toGerbv");
+const board = path.join(boards, id);
+const binary = path.join(board, id + ".PcbDoc");
+const source = route.endsWith("_ascii") ? path.join(board, id + "_ASCII.PcbDoc") : binary;
+const out = path.resolve(dest, id, route);
+const file = path.join(out, "x.hqpcbx");
+const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+
+// ASCII 和部分 V5 工程不携带字库。仅在缺字报错时提供同板 EmbeddedFonts6
+// 中该族的字面，逐份校验并记录摘要。绝不借用另一块板或修改工程里的标签。
+function plot(project, fonts) {
+  const render = () => projectToGerberFiles(project, { vendor: "auto" });
+  try { return render(); }
+  catch (error) {
+    let family = /needs a TTF\/OTF font.*\(family=(.*)\)\./.exec(error.message)?.[1];
+    if (!family || /[\\/\0]/.test(family)) throw error;
+    const cfb = new (load("src/altium/cfb").AltiumCfb)();
+    cfb.open(binary);
+    const faces = [];
+    load("src/altium/fontScan").parseAltiumEmbeddedFonts(cfb, faces, []);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad1000-font-"));
+    const previous = process.env.HQPCB_FONT_DIR;
+    try {
+      for (;;) {
+        const previousCount = Object.keys(fonts).length;
+        for (const face of faces) {
+          if (face.familyName.toLowerCase() !== family.toLowerCase() || face.faceIndex ||
+              !["ttf","otf"].includes(face.format)) continue;
+          const hash = sha(face.data);
+          if (hash !== face.contentSha256) throw Error("EmbeddedFonts6 checksum mismatch");
+          const name = family + (face.weight >= 600 ? " Bold" : "") + (face.italic ? " Italic" : "");
+          if (fonts[name] && fonts[name] !== hash) throw Error("ambiguous embedded font " + name);
+          fonts[name] = hash;
+          fs.writeFileSync(path.join(dir, name + "." + face.format), face.data);
+        }
+        if (Object.keys(fonts).length === previousCount) throw error;
+        process.env.HQPCB_FONT_DIR = dir;
+        try { return render(); }
+        catch (next) {
+          family = /needs a TTF\/OTF font.*\(family=(.*)\)\./.exec(next.message)?.[1];
+          if (!family || /[\\/\0]/.test(family)) throw next;
+          error = next;
+        }
+      }
+    } finally {
+      if (previous === undefined) delete process.env.HQPCB_FONT_DIR;
+      else process.env.HQPCB_FONT_DIR = previous;
+      fs.rmSync(dir, { recursive: true });
+    }
+  }
+}
+
+function exportBoard() {
+  const started = Date.now();
+  if (fs.existsSync(file)) throw Error("output already exists");
+  if (route.startsWith("v5")) {
+    const cli = process.env.AD1000_CLI || path.join(v5, "cmake-build-release/Runtime/App/HQPCB_CLI");
+    execFileSync(cli, ["convert", source, file], { timeout: 300000 });
+  } else {
+    load("src/altium/convert").convertAltiumPcbToHqpcbx({ pcbPath: source, hqpcbxPath: file });
+  }
+  const project = loadProject(file), rows = name => project.rows(name);
+  const meta = Object.fromEntries(rows("project_meta").filter(x => /^(altium_(origin_[xy]_au|sheet_[xy]_mm)|gerber_grid_nm)$/.test(x.key))
+    .map(x => [x.key, Number(x.value)]));
+  const bad = {};
+  for (const name of ["area_figure", "copper_pour", "copper_pour_geometry", "pad_geometry", "graphic_path", "trace_path"]) {
+    const n = rows(name).filter(x => x.raw_geom_json || x.geom_json || x.fill_options_json).length;
+    if (n) bad[name] = n;
+  }
+  // 属性包也必须检查。仅检查同名顶层列会漏掉转义后的二次 JSON。
+  for (const row of rows("copper_pour")) {
+    const properties = JSON.parse(row.properties_json || "{}");
+    for (const key of ["raw_geom_json", "geom_json", "fill_options_json", "fill_options", "source_copper"]) {
+      if (Object.hasOwn(properties, key)) bad[key] = (bad[key] || 0) + 1;
+    }
+    if (![5, 6].includes(properties.source_kind)) throw Error("unexpected copper source kind");
+  }
+  if (Object.keys(bad).length) throw Error("unexpected payload " + JSON.stringify(bad));
+  const actual = rows("copper_pour_geometry").filter(x => x.geom_role === "ACTUAL");
+  const groups = new Map(actual.map(x => [x.id, 0])), regions = new Set();
+  for (const row of rows("copper_pour_region")) {
+    if (!groups.has(row.geometry_id)) continue;
+    groups.set(row.geometry_id, groups.get(row.geometry_id) + 1);
+    regions.add(row.id);
+  }
+  const details = {
+    id, route, meta, bad, input: sha(fs.readFileSync(source)), project: sha(fs.readFileSync(file)),
+    suppressed: rows("layer_stack").filter(x => +x.via_suppressed && +x.pin_suppressed).map(x => x.layer_name),
+    pours: rows("copper_pour").length, actual: actual.length, islands: regions.size,
+    multi: [...groups.values()].filter(n => n > 1).length,
+    actualHoles: rows("copper_pour_contour").filter(x => +x.contour_type === 2 && regions.has(x.region_id)).length,
+    fonts: {}
+  };
+  // 低分辨率铜层专项不制丝印。只排除正式丝印层的文字，任何铜层缺字仍会报错。
+  const copperOnly = process.env.AD1000_COPPER_ONLY === "1";
+  const view = copperOnly ? Object.create(project) : project;
+  if (copperOnly) {
+    const { SILK_LAYER_TOP, SILK_LAYER_BOTTOM } = load("src/export/gerbvCommon");
+    const labels = rows("graphic_label");
+    const kept = labels.filter(row => ![SILK_LAYER_TOP, SILK_LAYER_BOTTOM].includes(Number(row.layer_id)));
+    details.excludedSilkLabels = labels.length - kept.length;
+    view.rows = name => name === "graphic_label" ? kept : rows(name);
+  }
+  const { files } = plot(view, details.fonts);
+  for (const f of files) {
+    if (copperOnly && !/^Copper.*\.G(TL|BL|P?[1-9]\d*)$/.test(f.name)) continue;
+    if (path.basename(f.name) !== f.name) throw Error("invalid export filename");
+    fs.writeFileSync(path.join(out, f.name), f.data);
+  }
+  details.ms = Date.now() - started;
+  fs.writeFileSync(path.join(out, "meta.json"), JSON.stringify(details));
+  console.log(id, route, details.islands, details.fonts);
+}
+
+fs.mkdirSync(out, { recursive: true });
+if (fs.existsSync(path.join(out, "meta.json"))) throw Error("use a new output folder");
+try { exportBoard(); }
+catch (err) {
+  fs.writeFileSync(path.join(out, "error.txt"), err.stack);
+  console.error(id, route, err.message.slice(-500));
+  process.exitCode = 1;
+}

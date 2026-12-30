@@ -175,6 +175,16 @@ tmp=$(mktemp -d)
 cmp "$tmp/thermal.json" "$d/thermal.json"
 ~~~
 
+## AD1000 四路对照
+
+[第二轮四路复核](REPORT_AD1000_2.md) · [第一轮大面积差异报告](REPORT_AD1000.md) 单列 AD25 样例、通路、原始 XOR、连通域面积和失败原因。输入位于 `PCB_V5/temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards`。每块板的 `Gerber` 目录只供比较器读取。二进制和 ASCII 各走 Lite、V5 两套导入，分别重开 HQPCBX 后走常规出片。
+
+两套导入器按同名工程中绑定当前文档的 Gerber 任务读取 `IncludeUnconnectedMidLayerPads`。所有适用任务都明确为 False 时才设置内信号层的 `pin_suppressed` 和 `via_suppressed`。完整焊盘栈仍可编辑。去盘时检查同一物理层上的走线、独立固定铜面和所属网络的实际铜岛，逐环扣孔，保留原有电气网络。热隔离开窗使用正式分层焊盘几何。BASE 仅保留编辑边界。
+
+两套导入器从 Classes6 和 ASCII Class 读取器件类成员。完整的 `InComponent`、`InComponentClass` 谓词按源优先级求值，手动阻焊和钢网开窗优先。导入后只用正式焊盘几何出片。复核脚本逐路检查几何表和铜区属性包，发现几何或填充规则快照即报错。[复现方法](REPORT_AD1000_2.md#复现)列出构建及分辨率设置。可查阅[初筛索引](reports/ad1000-scan.json)、[120 板四路铜层汇总](reports/ad1000-round2.csv)和[逐层实测与 24 板高精度复核](reports/ad1000-round2.json)。
+
+第二轮指定的 AD0229、AD0356、AD0047 三板各路合计原始 XOR 下降约 94.47%（508 DPI 铜层）。2540 DPI 复核的 253 个非空层位中，109 个四路同时达标，整板 0/24 通过。[源文档核对脚本](scripts/ad1000-source-audit.cjs)单列了 25 块板的 89 条搁置状态冲突，仅供诊断。
+
 ## Altium 丝印整圆
 
 Lite 和 V5 导入器从 Arcs6 或 ASCII Arc 读取丝印整圆时保留设计坐标精度。在源 AU 上将圆心 X 与半径相加得到右端起点，扣图纸原点后按 D01 网格量化。半径独立量化，由起点和半径还原正式图形的圆心、包围盒与路径段。导出器沿用正式圆形路径。部分圆弧、禁布和铜层走线不经过这一分支。

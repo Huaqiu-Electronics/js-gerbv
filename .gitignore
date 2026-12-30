@@ -16,3 +16,13 @@ CMakeFiles/
 scripts/ct-glyph-outline
 scripts/ft-bitmap-outline
 scripts/ft-glyph-outline
+/reports/ad1000-layers.json
+/reports/ad1000-scan.json
+/scripts/ft-kicad-outline
+/REPORT_AD1000.md
+/REPORT_AD1000_2.md
+/REPORT_Kicad1000_DIRECT.md
+/Test.md
+/reports/ad1000-round2.csv
+/reports/ad1000-round2.json
+/scripts/ad1000-source-audit.cjs

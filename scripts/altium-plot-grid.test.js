@@ -1,0 +1,55 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { createImage } = require("../index.js");
+
+// 图纸坐标大于零，相对坐标一正一负，原点本身不在 254 nm 的整数倍上。
+const opts = { unit: "mm", plotGridNm: 254, plotGridOriginX: 1.001, plotGridOriginY: 2.003 };
+
+test("relative flash coordinates and aperture lengths use different origins", () => {
+  const image = createImage(opts);
+  image.addFlashCircle(1.101, 1.903, 0.55, false);
+  image.addFlashThermal(1.001, 2.003, 0.9, 0.4, 0.3, 45, false);
+  const film = image.exportRs274x().toString("ascii");
+  assert.match(film, /%ADD10C,0\.549910\*%/);
+  assert.match(film, /X001101076Y001902924D03\*/);
+  assert.match(film, /X001001000Y002003000D03\*/);
+  assert.match(film, /7,0,0,0\.899922,0\.400050,0\.299974,45\.000000\*/);
+});
+
+test("regular and fast G36 arcs share snapped XY and signed relative IJ", () => {
+  const image = createImage(opts);
+  image.addArc(1.001, 2.003, 1.101, 2.003, 1.001, 2.103, 0.2, false, false);
+  image.appendRegionLpc([
+    { t: "M", x: 1.101, y: 2.003 },
+    { t: "A", x: 1.001, y: 2.103, cx: 1.001, cy: 2.003, cw: false },
+    { t: "L", x: 1.101, y: 2.003 },
+  ], []);
+  const film = image.exportRs274x().toString("ascii");
+  assert.equal(film.match(/G03X0*1001000Y0*2103076I-0*100076J0+D01\*/g)?.length, 2);
+  assert.match(film, /G36\*\nG01X0*1101076Y0*2003000D02\*/);
+});
+
+test("a plot grid is opt-in and cannot be combined with a second unit conversion", () => {
+  for (const change of [{ plotGridNm: -1 }, { plotGridNm: 0.25 }, { unit: "inch" },
+    { inchApertureQuantize: true }, { plotGridOriginX: Infinity }]) {
+    assert.throws(() => createImage({ ...opts, ...change }), /plotGridNm/);
+  }
+  const image = createImage({ unit: "mm" });
+  image.addFlashCircle(1.101, 1.903, 0.55, false);
+  const film = image.exportRs274x().toString("ascii");
+  assert.match(film, /C,0\.550000\*/);
+  assert.match(film, /X001101000Y001903000D03\*/);
+});
+
+test("aperture ties use even steps while signed coordinates retain their direction", () => {
+  const image = createImage({ unit: "mm", plotGridNm: 254 });
+  // 196850 AU 在 1968 与 1969 两格之间，196950 AU 则在下一对半格。
+  image.addFlashCircle(-0.499999, 0.499999, 0.499999, false);
+  image.addFlashCircle(0, 0, 0.500253, false);
+  const film = image.exportRs274x().toString("ascii");
+  assert.match(film, /C,0\.499872\*/);
+  assert.match(film, /C,0\.500380\*/);
+  assert.match(film, /X-000500126Y000500126D03\*/);
+});

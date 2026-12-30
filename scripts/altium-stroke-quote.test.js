@@ -111,3 +111,43 @@ test("AD incomplete origins and framed strokes preserve the original layout", ()
   const box = { boxWidth: 12, boxHeight: 3, align: "center", valign: "center" };
   assert.deepEqual(plotStrokeAtOrigin({ x: 1, y: -1 }, box), plotStrokeAtOrigin(undefined, box));
 });
+
+test("Sans and Serif multiline frames use glyph bounds and keep empty rows", () => {
+  for (const face of ["sans", "serif"]) {
+    function draw(text, boxHeight, angle = 0) {
+      const lines = [];
+      addText({ addLine: (x, y, u, v) => lines.push([x, y, u, v]) }, 0, 0, text, {
+        layout: "altium", strokeFont: face, align: "center", valign: "center",
+        height: 2.10045, strokeWidth: 0.3, boxWidth: 50, boxHeight, angle,
+      });
+      return lines;
+    }
+    const lines = draw("H\nH\nH", 20);
+    assert.deepEqual(draw("H\r\nH\r\nH", 40), lines);
+    // 大写字高 21 格，每格 0.1 mm。含两侧各 0.3 mm 笔宽的行单元乘 1.2。
+    assert.deepEqual(lines[0], [-0.7, 4.29, -0.7, 2.19]);
+    const row = lines.length / 3;
+    assert.deepEqual(draw("H\n\nH", 20), [...lines.slice(0, row), ...lines.slice(-row)]);
+    assert.deepEqual(draw("H\nH\nH", 20, 90)[0], [-4.29, -0.7, -2.19, -0.7]);
+  }
+});
+
+test("Sans line wrapping uses each whole AU advance up to the last ink edge", () => {
+  const au = 0.0254 / 10000, height = 800000, pen = 50000;
+  const units = n => Math.round(n * height / 21.0045);
+  // H 的进给为 19.8 格，空格为 16.5 格，末字 H 的右缘为 14 格。
+  const width = 2 * pen + units(19.8) + units(16.5) + units(14);
+  function baselines(columns) {
+    const ys = [];
+    addText({ addLine: (x, y) => ys.push(y) }, 0, 0, "H H\nH", {
+      layout: "altium", strokeFont: "sans", align: "left", valign: "bottom",
+      height: height * au, strokeWidth: pen * au, boxWidth: columns * au, boxHeight: 20,
+    });
+    return [ys[0], ys[3], ys[6]];
+  }
+  const [a, b, c] = baselines(width);
+  assert.equal(a, b);
+  assert.ok(b > c);
+  assert.deepEqual(baselines(width - 1).slice(1), [b, c]);
+  assert.ok(baselines(width - 1)[0] > a);
+});
