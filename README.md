@@ -177,13 +177,15 @@ cmp "$tmp/thermal.json" "$d/thermal.json"
 
 ## AD1000 四路对照
 
-[第二轮四路复核](REPORT_AD1000_2.md) · [第一轮大面积差异报告](REPORT_AD1000.md) 单列 AD25 样例、通路、原始 XOR、连通域面积和失败原因。输入位于 `PCB_V5/temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards`。每块板的 `Gerber` 目录只供比较器读取。二进制和 ASCII 各走 Lite、V5 两套导入，分别重开 HQPCBX 后走常规出片。
+[第三轮搁置冲突与四路回归](REPORT_AD1000_3.md) · [第二轮四路复核](REPORT_AD1000_2.md) · [第一轮大面积差异报告](REPORT_AD1000.md) 单列 AD25 样例、通路、原始 XOR、连通域面积和失败原因。输入位于 `PCB_V5/temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards`。每块板的 `Gerber` 目录只供比较器读取。二进制和 ASCII 各走 Lite、V5 两套导入，分别重开 HQPCBX 后走常规出片。
 
-两套导入器按同名工程中绑定当前文档的 Gerber 任务读取 `IncludeUnconnectedMidLayerPads`。所有适用任务都明确为 False 时才设置内信号层的 `pin_suppressed` 和 `via_suppressed`。完整焊盘栈仍可编辑。去盘时检查同一物理层上的走线、独立固定铜面和所属网络的实际铜岛，逐环扣孔，保留原有电气网络。热隔离开窗使用正式分层焊盘几何。BASE 仅保留编辑边界。
+两套导入器按同名工程中绑定当前文档的 Gerber 任务读取 `IncludeUnconnectedMidLayerPads`。所有适用任务都明确为 False 时才启用内信号层去盘。贯穿焊盘按物理首尾面区分内外层，过孔另外保留逻辑面和跨层信息。去盘时检查同一物理层上的走线、独立固定铜面、所属网络的实际铜岛和同心电镀孔壁。完整焊盘栈仍可编辑。BASE 保存编辑边界，ACTUAL 按父槽分组，分别保留成面岛、孔和热连接铜形。
 
-两套导入器从 Classes6 和 ASCII Class 读取器件类成员。完整的 `InComponent`、`InComponentClass` 谓词按源优先级求值，手动阻焊和钢网开窗优先。导入后只用正式焊盘几何出片。复核脚本逐路检查几何表和铜区属性包，发现几何或填充规则快照即报错。[复现方法](REPORT_AD1000_2.md#复现)列出构建及分辨率设置。可查阅[初筛索引](reports/ad1000-scan.json)、[120 板四路铜层汇总](reports/ad1000-round2.csv)和[逐层实测与 24 板高精度复核](reports/ad1000-round2.json)。
+两套导入器从 Classes6 和 ASCII Class 读取器件类成员。完整的 `InComponent`、`InComponentClass` 谓词按源优先级求值，手动阻焊和钢网开窗优先。导入后只用正式焊盘几何出片。复核脚本逐路检查几何表和铜区属性包，发现几何或填充规则快照即报错。详见[复现方法](REPORT_AD1000_3.md#验证与复现)、[初筛索引](reports/ad1000-scan.json)、[第三轮四路汇总](reports/ad1000-round3.csv)和[逐层测量与源记录核验](reports/ad1000-round3.json)。
 
-第二轮指定的 AD0229、AD0356、AD0047 三板各路合计原始 XOR 下降约 94.47%（508 DPI 铜层）。2540 DPI 复核的 253 个非空层位中，109 个四路同时达标，整板 0/24 通过。[源文档核对脚本](scripts/ad1000-source-audit.cjs)单列了 25 块板的 89 条搁置状态冲突，仅供诊断。
+[1000 对源文档核验](scripts/ad1000-source-audit.cjs)确认 25 板的 89 条搁置声明在 ASCII 副本中发生变化。仅在同目录工程唯一绑定原板、板与对象身份及完整轮廓一致时使用原板显式搁置声明，独立文档沿用自身状态。[过孔核验](scripts/ad1000-via-audit.cjs)另核对 414852 个孔的分面盖油及孔边外扩字段。审计结果不参与制片。
+
+第三轮四路铜层回归覆盖 172 板。AD0233、AD0946、AD0229、AD0047 四板每路 508 DPI 铜层原始 XOR 合计较第二轮下降约 86.92%。31 板 2540 DPI 复核中，331 个非空层位有 177 个四路同时达标。仅 AD0501 达到全部非空层面积要求，若计入缺少的空片，整板完整通过数为 0/31。
 
 ## Altium 丝印整圆
 

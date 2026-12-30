@@ -128,7 +128,10 @@ def measure(job):
 def export(job):
     boards, dest, board, route, dpi = job
     try:
-        subprocess.run(["node", "--max-old-space-size=5500", HERE / "ad1000-export.cjs",
+        heap = int(os.environ.get("AD1000_HEAP_MB", "5500"))
+        if heap < 1:
+            raise ValueError("AD1000_HEAP_MB must be positive")
+        subprocess.run(["node", f"--max-old-space-size={heap}", HERE / "ad1000-export.cjs",
                         boards, dest, board, route], check=True,
                        env=dict(os.environ, AD1000_COPPER_ONLY="1" if dpi == 508 else "0"))
         return None

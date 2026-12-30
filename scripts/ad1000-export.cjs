@@ -101,6 +101,8 @@ function exportBoard() {
   const details = {
     id, route, meta, bad, input: sha(fs.readFileSync(source)), project: sha(fs.readFileSync(file)),
     suppressed: rows("layer_stack").filter(x => +x.via_suppressed && +x.pin_suppressed).map(x => x.layer_name),
+    pinSuppressed: rows("layer_stack").filter(x => +x.pin_suppressed).map(x => x.layer_name),
+    viaSuppressed: rows("layer_stack").filter(x => +x.via_suppressed).map(x => x.layer_name),
     pours: rows("copper_pour").length, actual: actual.length, islands: regions.size,
     multi: [...groups.values()].filter(n => n > 1).length,
     actualHoles: rows("copper_pour_contour").filter(x => +x.contour_type === 2 && regions.has(x.region_id)).length,
@@ -124,6 +126,8 @@ function exportBoard() {
   }
   details.ms = Date.now() - started;
   fs.writeFileSync(path.join(out, "meta.json"), JSON.stringify(details));
+  // 批量回归的可选节省空间模式。仅清理本次新建且已完整出片、记录摘要的工程副本。
+  if (process.env.AD1000_DISCARD_PROJECT === "1") fs.unlinkSync(file);
   console.log(id, route, details.islands, details.fonts);
 }
 
