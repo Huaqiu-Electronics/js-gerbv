@@ -15,7 +15,7 @@ function fixture(t, symbol = false) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fontFile = path.join(dir, "fixture.otf");
   const glyphs = [new opentype.Glyph({ name: ".notdef", advanceWidth: 500 })];
-  for (const [name, low, high] of [["U", 0, 800], ["H", 0, 700], ["g", -200, 400], ["n", 0, 400], ["\uf043", 0, 530]]) {
+  for (const [name, low, high] of [["U", 0, 800], ["H", 0, 700], ["g", -200, 400], ["n", 0, 400], ["\uf043", 0, 530], ["+", 150, 550]]) {
     const p = new opentype.Path();
     p.moveTo(0, low);
     p.lineTo(0, high);
@@ -53,10 +53,12 @@ function fixture(t, symbol = false) {
   };
 }
 
-test("a single bottom-left line aligns ink only inside its explicit frame", t => {
+test("a bottom-left frame lifts descenders and preserves space above the baseline", t => {
   const draw = fixture(t);
   for (const angle of [0, 90]) {
     assert.deepEqual(draw("g", "bottom", angle), [[0, 600]]);
+    assert.deepEqual(draw("+", "bottom", angle), [[150, 550]]);
+    assert.deepEqual(draw("+g", "bottom", angle), [[350, 750], [0, 600]]);
     assert.deepEqual(draw("g", "bottom", angle, { boxWidth: 0, boxHeight: 0 }), [[-200, 400]]);
   }
 });

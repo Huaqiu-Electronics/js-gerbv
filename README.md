@@ -177,7 +177,7 @@ cmp "$tmp/thermal.json" "$d/thermal.json"
 
 ## AD1000 四路对照
 
-[第三轮搁置冲突与四路回归](REPORT_AD1000_3.md) · [第二轮四路复核](REPORT_AD1000_2.md) · [第一轮大面积差异报告](REPORT_AD1000.md) 单列 AD25 样例、通路、原始 XOR、连通域面积和失败原因。输入位于 `PCB_V5/temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards`。每块板的 `Gerber` 目录只供比较器读取。二进制和 ASCII 各走 Lite、V5 两套导入，分别重开 HQPCBX 后走常规出片。
+[第四轮丝印、钢网与光圈回归](REPORT_AD1000_4.md) · [第三轮搁置冲突与四路回归](REPORT_AD1000_3.md) · [第二轮四路复核](REPORT_AD1000_2.md) · [第一轮大面积差异报告](REPORT_AD1000.md) 单列 AD25 样例、通路、原始 XOR、连通域面积和失败原因。输入位于 `PCB_V5/temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards`。每块板的 `Gerber` 目录只供比较器读取。二进制和 ASCII 各走 Lite、V5 两套导入，分别重开 HQPCBX 后走常规出片。
 
 两套导入器按同名工程中绑定当前文档的 Gerber 任务读取 `IncludeUnconnectedMidLayerPads`。所有适用任务都明确为 False 时才启用内信号层去盘。贯穿焊盘按物理首尾面区分内外层，过孔另外保留逻辑面和跨层信息。去盘时检查同一物理层上的走线、独立固定铜面、所属网络的实际铜岛和同心电镀孔壁。完整焊盘栈仍可编辑。BASE 保存编辑边界，ACTUAL 按父槽分组，分别保留成面岛、孔和热连接铜形。
 

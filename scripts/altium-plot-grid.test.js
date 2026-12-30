@@ -43,13 +43,20 @@ test("a plot grid is opt-in and cannot be combined with a second unit conversion
   assert.match(film, /X001101000Y001903000D03\*/);
 });
 
-test("aperture ties use even steps while signed coordinates retain their direction", () => {
+test("2.5 aperture dimensions pass through mil precision independently of signed coordinates", () => {
   const image = createImage({ unit: "mm", plotGridNm: 254 });
   // 196850 AU 在 1968 与 1969 两格之间，196950 AU 则在下一对半格。
   image.addFlashCircle(-0.499999, 0.499999, 0.499999, false);
   image.addFlashCircle(0, 0, 0.500253, false);
+  image.addFlashCircle(0, 0, 1.849999, false);
+  image.addFlashCircle(0, 0, 2.500000, false);
+  // 双轴只换算尺寸，尺寸落在微英寸中点两侧时仍按各自的值舍入。
+  image.addFlashRect(0, 0, 1.849985, 1.849999, false);
   const film = image.exportRs274x().toString("ascii");
   assert.match(film, /C,0\.499872\*/);
   assert.match(film, /C,0\.500380\*/);
+  assert.match(film, /C,1\.850136\*/);
+  assert.match(film, /C,2\.500122\*/);
+  assert.match(film, /R,1\.849882X1\.850136\*/);
   assert.match(film, /X-000500126Y000500126D03\*/);
 });

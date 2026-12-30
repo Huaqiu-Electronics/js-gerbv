@@ -126,14 +126,15 @@ def measure(job):
 
 
 def export(job):
-    boards, dest, board, route, dpi = job
+    boards, dest, board, route, dpi, exclude_silk = job
     try:
         heap = int(os.environ.get("AD1000_HEAP_MB", "5500"))
         if heap < 1:
             raise ValueError("AD1000_HEAP_MB must be positive")
         subprocess.run(["node", f"--max-old-space-size={heap}", HERE / "ad1000-export.cjs",
                         boards, dest, board, route], check=True,
-                       env=dict(os.environ, AD1000_COPPER_ONLY="1" if dpi == 508 else "0"))
+                       env=dict(os.environ, AD1000_COPPER_ONLY="1" if dpi == 508 else "0",
+                                AD1000_EXCLUDE_SILK_LABELS="1" if exclude_silk else "0"))
         return None
     except subprocess.CalledProcessError as error:
         failure = dest / board / route / "error.txt"
@@ -148,14 +149,22 @@ def run(args):
     ids = list(dict.fromkeys(args.ids))
     if args.jobs < 1 or any(not re.fullmatch(r"AD\d{4}", i) or not (boards / i).is_dir() for i in ids):
         raise ValueError("invalid jobs or board")
+    selected = getattr(args, "films", None)
+    if selected:
+        selected = set(selected.upper().split(","))
+        if any(not film_name(key, args.dpi == 508) for key in selected):
+            raise ValueError("invalid film for requested DPI")
     dest.mkdir(parents=True, exist_ok=False)
     jobs = [(boards, dest, i, r, args.dpi) for i in ids for r in ROUTES]
     with ThreadPoolExecutor(args.jobs) as pool:
-        errors = list(pool.map(export, jobs))
+        exclude_silk = bool(selected and selected.isdisjoint({"GTO", "GBO"}))
+        errors = list(pool.map(export, [(*job, exclude_silk) for job in jobs]))
 
     # 缓存只在本次调用内共享。必须同时满足两份文件、原点、DPI 均相同。
     unique, links = {}, []
     summary = dict(dpi=args.dpi, comparator=digest(Path(viewer.__file__)), boards={})
+    if selected:
+        summary["requestedFilms"] = sorted(selected)
     for (base, root, board, route, dpi), error in zip(jobs, errors):
         folder = root / board / route
         group = summary["boards"].setdefault(board, {})
@@ -169,6 +178,10 @@ def run(args):
                 raise ValueError("missing design origin")
             x, y = (coords["altium_sheet_" + a + "_mm"] for a in "xy")
             layers = native_layers(base / board / "Gerber", args.dpi == 508)
+            if selected:
+                layers = {k: v for k, v in layers.items() if k in selected}
+                if not layers:
+                    raise ValueError("none of the requested films in EXTREP")
         except (ValueError, KeyError, OSError) as exc:
             group[route] = dict(error=str(exc))
             continue
@@ -198,5 +211,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--dpi", type=int, choices=(508, 2540), default=2540)
+    parser.add_argument("--films", help="comma-separated EXTREP layers, e.g. GTO,GBO or GTP,GBP")
     parser.add_argument("ids", nargs="+")
     sys.exit(run(parser.parse_args()))

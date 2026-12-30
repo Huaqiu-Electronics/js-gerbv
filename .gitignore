@@ -31,3 +31,5 @@ scripts/ft-glyph-outline
 /reports/ad1000-round3.json
 /scripts/ad1000-verify.py
 /scripts/ad1000-via-audit.cjs
+/scripts/ad1000-report.py
+/REPORT_AD1000_4.md

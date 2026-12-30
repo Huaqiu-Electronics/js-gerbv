@@ -108,10 +108,11 @@ function exportBoard() {
     actualHoles: rows("copper_pour_contour").filter(x => +x.contour_type === 2 && regions.has(x.region_id)).length,
     fonts: {}
   };
-  // 低分辨率铜层专项不制丝印。只排除正式丝印层的文字，任何铜层缺字仍会报错。
+  // 专项不涉及丝印时，只排除正式丝印层的文字。目标层缺字仍会报错。
   const copperOnly = process.env.AD1000_COPPER_ONLY === "1";
-  const view = copperOnly ? Object.create(project) : project;
-  if (copperOnly) {
+  const excludeSilk = copperOnly || process.env.AD1000_EXCLUDE_SILK_LABELS === "1";
+  const view = excludeSilk ? Object.create(project) : project;
+  if (excludeSilk) {
     const { SILK_LAYER_TOP, SILK_LAYER_BOTTOM } = load("src/export/gerbvCommon");
     const labels = rows("graphic_label");
     const kept = labels.filter(row => ![SILK_LAYER_TOP, SILK_LAYER_BOTTOM].includes(Number(row.layer_id)));
