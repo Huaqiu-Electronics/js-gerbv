@@ -177,6 +177,14 @@ cmp "$tmp/thermal.json" "$d/thermal.json"
 
 ## AD1000 四路对照
 
+[第八轮实测及未对齐项](REPORT_AD1000_8.md) · [累计 1000 板铜层表](reports/ad1000-copper508.csv) · [本轮逐层四路 CSV](reports/ad1000-round8.csv) · [源字段和复测前后 JSON](reports/ad1000-round8.json)。本轮铜层初筛 561 板，新增 529 板，累计 3517 个层位。修复 ASCII 岛孔截断、含弧板框原点、负片无孔焊盘、单面盖油和反白文本框。71 板高精度复测覆盖 285 个非空层位，151 个四路均达标，134 个仍超限。累计表按整板最近一次实测合并，保留轮次和原片摘要。
+
+[第七轮内层焊盘、铺铜归属及跨层图元复测](REPORT_AD1000_7.md) · [四路逐层 CSV](reports/ad1000-round7.csv) · [源记录及回归 JSON](reports/ad1000-round7.json) · [1000 板源记录清点](scripts/ad1000-material-audit.py)。本轮铜层初筛 127 板，新增 94 板，累计 471 板。41 板的 211 个非空高精度层位有 135 个四路均达标。AD0074、AD0307、AD0669 全层四路通过。AD0121 内层铜和 AD0356 丝印仍超限。
+
+[第六轮内层铜、去盘及光圈精度复测](REPORT_AD1000_6.md) · [四路逐层 CSV](reports/ad1000-round6.csv) · [源记录和测量 JSON](reports/ad1000-round6.json)。AD0507 四路内层铜显著差异均为零，双面丝印缺源字体，仍未验收。AD0860 双面阻焊四路原始 XOR 均为零。铜层本轮覆盖 138 板，累计 377 板。28 板的高精度专项与全层对照覆盖 135 个非空层位，其中 78 个四路同时达标。AD0526 顶铜在光圈调整后回退，详见报告。详见[逐槽核对](scripts/ad1000-via-audit.cjs)、[光圈尺寸核对](scripts/ad1000-aperture-audit.cjs)和[闪点坐标核对](scripts/ad1000-flash-audit.py)。
+
+[第五轮阻焊、钢网与弧形轮廓复测](REPORT_AD1000_5.md) · [逐层 CSV](reports/ad1000-round5.csv) · [源字段核验和四路记录](reports/ad1000-round5.json)。本轮覆盖 91 块板，其中 90 块做铜层初筛，81 块做高精度全层或专项复测。304 个非空高精度层位有 211 个四路同时达标。6 块重点板仍有超限层。
+
 [第四轮丝印、钢网与光圈回归](REPORT_AD1000_4.md) · [第三轮搁置冲突与四路回归](REPORT_AD1000_3.md) · [第二轮四路复核](REPORT_AD1000_2.md) · [第一轮大面积差异报告](REPORT_AD1000.md) 单列 AD25 样例、通路、原始 XOR、连通域面积和失败原因。输入位于 `PCB_V5/temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards`。每块板的 `Gerber` 目录只供比较器读取。二进制和 ASCII 各走 Lite、V5 两套导入，分别重开 HQPCBX 后走常规出片。
 
 两套导入器按同名工程中绑定当前文档的 Gerber 任务读取 `IncludeUnconnectedMidLayerPads`。所有适用任务都明确为 False 时才启用内信号层去盘。贯穿焊盘按物理首尾面区分内外层，过孔另外保留逻辑面和跨层信息。去盘时检查同一物理层上的走线、独立固定铜面、所属网络的实际铜岛和同心电镀孔壁。完整焊盘栈仍可编辑。BASE 保存编辑边界，ACTUAL 按父槽分组，分别保留成面岛、孔和热连接铜形。

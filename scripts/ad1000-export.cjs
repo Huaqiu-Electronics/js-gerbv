@@ -108,20 +108,45 @@ function exportBoard() {
     actualHoles: rows("copper_pour_contour").filter(x => +x.contour_type === 2 && regions.has(x.region_id)).length,
     fonts: {}
   };
-  // 专项不涉及丝印时，只排除正式丝印层的文字。目标层缺字仍会报错。
+  // 铜、阻焊和钢网专项不渲染丝印和机械说明。目标层缺字仍会报错。
   const copperOnly = process.env.AD1000_COPPER_ONLY === "1";
   const excludeSilk = copperOnly || process.env.AD1000_EXCLUDE_SILK_LABELS === "1";
-  const view = excludeSilk ? Object.create(project) : project;
-  if (excludeSilk) {
+  const silkOnly = process.env.AD1000_SILK_ONLY === "1";
+  if (silkOnly && excludeSilk) throw Error("conflicting target layers");
+  const view = excludeSilk || silkOnly ? Object.create(project) : project;
+  if (copperOnly) {
+    // 仅铜层专项保留全部导体文字。未渲染文字的非铜文件在下方禁止写出。
+    const { LayerType, MAXIMUM_SUB_LAYERS } = load("src/altium/layers");
+    const labels = rows("graphic_label");
+    const kept = labels.filter(row => {
+      const lid = Number(row.layer_id || 0);
+      return lid >= LayerType.Conductor1 && lid < LayerType.Conductor1 + MAXIMUM_SUB_LAYERS;
+    });
+    details.excludedNonCopperLabels = labels.length - kept.length;
+    view.rows = name => name === "graphic_label" ? kept : rows(name);
+  } else if (silkOnly) {
     const { SILK_LAYER_TOP, SILK_LAYER_BOTTOM } = load("src/export/gerbvCommon");
     const labels = rows("graphic_label");
-    const kept = labels.filter(row => ![SILK_LAYER_TOP, SILK_LAYER_BOTTOM].includes(Number(row.layer_id)));
-    details.excludedSilkLabels = labels.length - kept.length;
+    const kept = labels.filter(row => [SILK_LAYER_TOP, SILK_LAYER_BOTTOM].includes(Number(row.layer_id)));
+    details.excludedNonSilkLabels = labels.length - kept.length;
+    view.rows = name => name === "graphic_label" ? kept : rows(name);
+  } else if (excludeSilk) {
+    const { SILK_LAYER_TOP, SILK_LAYER_BOTTOM } = load("src/export/gerbvCommon");
+    const { mapAltiumLayerId } = load("src/altium/layers");
+    const userLayers = new Set(Array.from({ length: 16 }, (_, i) => mapAltiumLayerId(57 + i, 2)));
+    const labels = rows("graphic_label");
+    const nonSilk = labels.filter(row => ![SILK_LAYER_TOP, SILK_LAYER_BOTTOM].includes(Number(row.layer_id)));
+    const kept = nonSilk.filter(row => !userLayers.has(Number(row.layer_id)));
+    details.excludedSilkLabels = labels.length - nonSilk.length;
+    details.excludedUserLabels = nonSilk.length - kept.length;
     view.rows = name => name === "graphic_label" ? kept : rows(name);
   }
   const { files } = plot(view, details.fonts);
   for (const f of files) {
-    if (copperOnly && !/^Copper.*\.G(TL|BL|P?[1-9]\d*)$/.test(f.name)) continue;
+    // 禁止保存排除了文字的片。允许同一次制造输出再作铜层初筛。
+    if (silkOnly && !["SilkTop.GTO", "SilkBottom.GBO"].includes(f.name)) continue;
+    if (excludeSilk && !/^Copper.*\.G(TL|BL|P?[1-9]\d*)$/.test(f.name) &&
+        (copperOnly || !/^(Soldermask|Pastemask)_(Top|Bottom)\.GBR$/.test(f.name))) continue;
     if (path.basename(f.name) !== f.name) throw Error("invalid export filename");
     fs.writeFileSync(path.join(out, f.name), f.data);
   }

@@ -10,7 +10,7 @@ const { addText } = require("../lib/add-text.js");
 
 // The fixture has a 700-unit cap, a descender and a short lowercase glyph.
 // Neither installed fonts nor a native rasterizer determine the measurements.
-function fixture(t, symbol = false) {
+function fixture(t, symbol = false, editMetrics) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-frame-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fontFile = path.join(dir, "fixture.otf");
@@ -24,6 +24,7 @@ function fixture(t, symbol = false) {
     p.close();
     glyphs.push(new opentype.Glyph({ name, unicode: name.charCodeAt(0), path: p, advanceWidth: 500 }));
   }
+  glyphs.push(new opentype.Glyph({ name: "space", unicode: 32, advanceWidth: 250 }));
   const font = new opentype.Font({
     familyName: "FrameFixture", styleName: "Regular", unitsPerEm: 1000,
     ascender: 800, descender: -200, glyphs,
@@ -36,11 +37,12 @@ function fixture(t, symbol = false) {
     assert.equal(data.readUInt16BE(table + 6), 1);
     data.writeUInt16BE(0, table + 6);
   }
+  if (editMetrics) editMetrics(data);
   fs.writeFileSync(fontFile, data);
-  return (text, valign, angle = 0, options = {}) => {
+  return (text, valign, angle = 0, options = {}, horizontal = false) => {
     const span = [];
     const image = { __drawContour(points) {
-      const values = points.map(p => angle === 90 ? -p.x : p.y);
+      const values = points.map(p => horizontal ? (angle === 90 ? p.y : p.x) : (angle === 90 ? -p.x : p.y));
       span.push([Math.min(...values), Math.max(...values)]);
     } };
     addText(image, 0, 0, text, {
@@ -122,6 +124,18 @@ test("automatic negative text includes the descender and symmetric clearance on 
   }
 });
 
+test("automatic negative text counts edge spaces without stretching the ink", t => {
+  const draw = fixture(t);
+  const options = { inverted: true, knockoutMargin: 0.254, boxWidth: 0, boxHeight: 0, mirrorX: false };
+  for (const angle of [0, 90]) {
+    const line = s => draw(s, "baseline", angle, options, true);
+    assert.deepEqual(line("H"), [[-100, 400], [0, 300]]);
+    assert.deepEqual(line(" H"), [[-100, 650], [250, 550]]);
+    assert.deepEqual(line("H "), [[-100, 850], [0, 300]]);
+    assert.deepEqual(line("  H  "), [[-100, 1600], [500, 800]]);
+  }
+});
+
 test("AD line gaps follow ink edges including descenders in rotated frames", t => {
   const draw = fixture(t);
   assert.deepEqual(draw("g\r\nn", "top", 90), [[-600, 0], [-1140, -740]]);
@@ -166,4 +180,45 @@ test("a natural ink anchor keeps the glyph height and accounts for the descender
     assert.deepEqual(draw("g", "bottom", angle, opts), [[0, 600]]);
     assert.deepEqual(draw("g", "baseline", angle, opts), [[-200, 400]]);
   }
+});
+
+test("reflowable knockout uses the inner width, descenders and anchored minimum height", t => {
+  const draw = fixture(t);
+  const frame = { inverted: true, invertedRect: true, boxWidth: 2.794, boxHeight: 2.54 };
+  for (const angle of [0, 90]) {
+    // The two words occupy 1050 units. A 100-unit border leaves 900 units.
+    assert.deepEqual(draw("H g", "bottom", angle, { ...frame, knockoutMargin: 0.254 }),
+      [[0, 1640], [840, 1540], [100, 700]]);
+    assert.deepEqual(draw("H g", "center", angle, { ...frame, knockoutMargin: 0.254 }),
+      [[-820, 820], [20, 720], [-720, -120]]);
+    assert.deepEqual(draw("g", "bottom", angle, { ...frame, knockoutMargin: 0 }),
+      [[0, 1000], [0, 600]]);
+    assert.deepEqual(draw("g", "bottom", angle, frame), [[0, 1000], [-200, 400]]);
+  }
+});
+
+test("an explicit Altium stroke face retains its glyph fallback and advances", () => {
+  const render = text => {
+    const segments = [];
+    addText({ addLine: (...args) => segments.push(args) }, 0, 0, text,
+      { layout: "altium", height: 1.524, strokeFont: "default", strokeWidth: 0.254 });
+    return segments;
+  };
+  const normal = render("A?B");
+  assert.ok(normal.length > 3);
+  assert.deepEqual(render("AŠB"), normal);
+});
+
+test("positive descender restores a wrapped WinDescent only with both signed metrics", t => {
+  const draw = typo => fixture(t, false, data => {
+    const hhea = data.readUInt32BE(data.indexOf("hhea") + 8);
+    const os2 = data.readUInt32BE(data.indexOf("OS/2") + 8);
+    data.writeInt16BE(30, hhea + 6);
+    data.writeInt16BE(typo, os2 + 70);
+    data.writeUInt16BE(800, os2 + 74);
+    data.writeUInt16BE(65536 - 30, os2 + 76);
+  })("U", "baseline");
+  // The signed cell height is 770. An unrelated large unsigned value stays intact.
+  assert.deepEqual(draw(30), [[0, 1039]]);
+  assert.deepEqual(draw(-30), [[0, 12]]);
 });

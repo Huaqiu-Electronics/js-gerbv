@@ -60,3 +60,18 @@ test("2.5 aperture dimensions pass through mil precision independently of signed
   assert.match(film, /R,1\.849882X1\.850136\*/);
   assert.match(film, /X-000500126Y000500126D03\*/);
 });
+
+test("imperial aperture half ticks use the scaled decimal coefficient on each axis", () => {
+  const image = createImage(opts);
+  // 同一矩形两个轴恰好处于半格，一个向下，一个向上。交换方向不改变尺寸。
+  image.addFlashRect(1.001, 2.003, 2.703195, 3.703193, false);
+  image.addFlashRect(2.001, 3.003, 3.703193, 2.703195, false);
+  image.addFlashCircle(2.001, 3.003, 0.652399, false);
+  image.addFlashCircle(2.001, 3.003, 0.308991, false);
+  const film = image.exportRs274x().toString("ascii");
+  assert.match(film, /R,2\.703068X3\.703320\*/);
+  assert.match(film, /R,3\.703320X2\.703068\*/);
+  assert.match(film, /C,0\.652272\*/);
+  assert.match(film, /C,0\.309118\*/);
+  assert.match(film, /X001001000Y002003000D03\*/);
+});

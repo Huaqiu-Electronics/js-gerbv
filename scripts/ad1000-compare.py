@@ -77,6 +77,34 @@ def apply_origin(parser, x_mm, y_mm):
         region.contours = [[move(u, v) for u, v in ring] for ring in region.contours]
 
 
+def raster_508(parser, bounds):
+    """对超出单幅 2 m 边长的铜层分块。保持 20 px/mm，拼回整图后再作 XOR。"""
+    left, bottom, right, top = bounds
+    if max(right - left, top - bottom) <= 2000:
+        return viewer.rasterize_gerber(parser, bounds, 508, max_dim=None)[0]
+    width = math.ceil((right - left) * 20) + 2
+    height = math.ceil((top - bottom) * 20) + 2
+    # 不增加单张可分配的总像素数。每片仍由原比较器检查尺寸。
+    if width * height > 4_000_000_000:
+        raise MemoryError("oversized copper raster")
+    image = np.empty((height, width), dtype=np.uint8)
+    # 整毫米起点和偶数像素步长保持半像素的取整方向。检查相邻片两像素重合区。
+    stride = 1000 * 20
+    for y in range(0, height - 2, stride):
+        for x in range(0, width - 2, stride):
+            w = min(stride, width - 2 - x)
+            h = min(stride, height - 2 - y)
+            x0, y0 = left + x / 20, top - y / 20
+            tile, _ = viewer.rasterize_gerber(parser, (x0, y0 - h / 20, x0 + w / 20, y0),
+                                             508, max_dim=None)
+            dest = image[y:y+h+2, x:x+w+2]
+            tile = tile[:h+2, :w+2]
+            if (y and not np.array_equal(dest[:2], tile[:2])) or (x and not np.array_equal(dest[:, :2], tile[:, :2])):
+                raise ValueError("raster tiles disagree at the seam")
+            dest[:] = tile
+    return image
+
+
 def measure(job):
     native, actual, x, y, dpi = job
     try:
@@ -102,8 +130,11 @@ def measure(job):
         try:
             if old_limit is not None:
                 Image.MAX_IMAGE_PIXELS = max(old_limit, pixels)
-            ref, _ = viewer.rasterize_gerber(a, bounds, dpi, max_dim=None)
-            out, _ = viewer.rasterize_gerber(b, bounds, dpi, max_dim=None)
+            if dpi == 508:
+                ref, out = raster_508(a, bounds), raster_508(b, bounds)
+            else:
+                ref, _ = viewer.rasterize_gerber(a, bounds, dpi, max_dim=None)
+                out, _ = viewer.rasterize_gerber(b, bounds, dpi, max_dim=None)
         finally:
             Image.MAX_IMAGE_PIXELS = old_limit
         diff = ref != out
@@ -126,7 +157,7 @@ def measure(job):
 
 
 def export(job):
-    boards, dest, board, route, dpi, exclude_silk = job
+    boards, dest, board, route, dpi, exclude_silk, silk_only = job
     try:
         heap = int(os.environ.get("AD1000_HEAP_MB", "5500"))
         if heap < 1:
@@ -134,7 +165,8 @@ def export(job):
         subprocess.run(["node", f"--max-old-space-size={heap}", HERE / "ad1000-export.cjs",
                         boards, dest, board, route], check=True,
                        env=dict(os.environ, AD1000_COPPER_ONLY="1" if dpi == 508 else "0",
-                                AD1000_EXCLUDE_SILK_LABELS="1" if exclude_silk else "0"))
+                                AD1000_EXCLUDE_SILK_LABELS="1" if exclude_silk else "0",
+                                AD1000_SILK_ONLY="1" if silk_only else "0"))
         return None
     except subprocess.CalledProcessError as error:
         failure = dest / board / route / "error.txt"
@@ -154,18 +186,32 @@ def run(args):
         selected = set(selected.upper().split(","))
         if any(not film_name(key, args.dpi == 508) for key in selected):
             raise ValueError("invalid film for requested DPI")
+    silk_only = getattr(args, "silk_only", False)
+    if silk_only and (not selected or not selected <= {"GTO", "GBO"}):
+        raise ValueError("--silk-only requires --films GTO,GBO or a single overlay")
+    also_copper = getattr(args, "also_508", False)
+    if also_copper and (args.dpi != 2540 or silk_only):
+        raise ValueError("--also-508 requires a 2540 dpi run with copper output")
     dest.mkdir(parents=True, exist_ok=False)
     jobs = [(boards, dest, i, r, args.dpi) for i in ids for r in ROUTES]
     with ThreadPoolExecutor(args.jobs) as pool:
         exclude_silk = bool(selected and selected.isdisjoint({"GTO", "GBO"}))
-        errors = list(pool.map(export, [(*job, exclude_silk) for job in jobs]))
+        errors = list(pool.map(export, [(*job, exclude_silk, silk_only) for job in jobs]))
 
+    # 两种分辨率共享同一批出片、原点和字体。单独写出初筛摘要，不能按面积选择版本。
+    status = compare_files(args.dpi, args.jobs, dest, jobs, errors, selected, "summary.json")
+    if also_copper:
+        status |= compare_files(508, args.jobs, dest, jobs, errors, None, "copper508.json")
+    return status
+
+
+def compare_files(dpi, workers, dest, jobs, errors, selected, filename):
     # 缓存只在本次调用内共享。必须同时满足两份文件、原点、DPI 均相同。
     unique, links = {}, []
-    summary = dict(dpi=args.dpi, comparator=digest(Path(viewer.__file__)), boards={})
+    summary = dict(dpi=dpi, comparator=digest(Path(viewer.__file__)), boards={})
     if selected:
         summary["requestedFilms"] = sorted(selected)
-    for (base, root, board, route, dpi), error in zip(jobs, errors):
+    for (base, root, board, route, _), error in zip(jobs, errors):
         folder = root / board / route
         group = summary["boards"].setdefault(board, {})
         if error:
@@ -177,7 +223,7 @@ def run(args):
             if not all("altium_origin_" + a + "_au" in coords for a in "xy"):
                 raise ValueError("missing design origin")
             x, y = (coords["altium_sheet_" + a + "_mm"] for a in "xy")
-            layers = native_layers(base / board / "Gerber", args.dpi == 508)
+            layers = native_layers(base / board / "Gerber", dpi == 508)
             if selected:
                 layers = {k: v for k, v in layers.items() if k in selected}
                 if not layers:
@@ -186,22 +232,22 @@ def run(args):
             group[route] = dict(error=str(exc))
             continue
         record = group[route] = dict(meta=meta, films={})
-        for key, (description, golden, filename) in layers.items():
-            actual = folder / filename
+        for key, (description, golden, film_file) in layers.items():
+            actual = folder / film_file
             h, k = digest(golden), digest(actual) if actual.exists() else None
-            token = (h, k, x, y, args.dpi)
-            unique.setdefault(token, (golden, actual, x, y, args.dpi))
+            token = (h, k, x, y, dpi)
+            unique.setdefault(token, (golden, actual, x, y, dpi))
             row = record["films"][key] = dict(description=description, native=h, out=k)
             links.append((token, key, row))
-    with ProcessPoolExecutor(args.jobs) as pool:
+    with ProcessPoolExecutor(workers) as pool:
         results = dict(zip(unique, pool.map(measure, unique.values())))
     failed = any("error" in rec for group in summary["boards"].values() for rec in group.values())
     for token, key, row in links:
         row.update(results[token])
         failed |= "error" in row or row.get("missing", False)
-        if args.dpi == 2540:
+        if dpi == 2540:
             failed |= row.get("sig", 0) > (1 if key in ("GTO", "GBO") else 0.05)
-    (dest / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    (dest / filename).write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     return int(failed)
 
 
@@ -211,6 +257,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--dpi", type=int, choices=(508, 2540), default=2540)
+    parser.add_argument("--also-508", action="store_true", help="measure all copper from the same export at 508 dpi")
     parser.add_argument("--films", help="comma-separated EXTREP layers, e.g. GTO,GBO or GTP,GBP")
+    parser.add_argument("--silk-only", action="store_true", help="render only overlay labels and write only GTO/GBO")
     parser.add_argument("ids", nargs="+")
     sys.exit(run(parser.parse_args()))
