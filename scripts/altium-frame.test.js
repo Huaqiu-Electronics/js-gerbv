@@ -55,6 +55,21 @@ function fixture(t, symbol = false, editMetrics) {
   };
 }
 
+test("mirrored bars share the caption origin and leave the measured letter height clear", t => {
+  const draw = fixture(t);
+  const barcode = {
+    left: 0.254, bottom: 0.254, width: 3.048, height: 3.048, inner: 2.54,
+    fixed: true, code39: false, runs: "121", reversed: false,
+  };
+  const opts = { boxWidth: 0, boxHeight: 0, barcode };
+  assert.deepEqual(draw("H", "baseline", 0, opts, true).slice(0, 2), [[-350, -100], [-1100, -850]]);
+  assert.deepEqual(draw("H", "baseline", 0, opts).slice(0, 2), [[800, 1100], [800, 1100]]);
+  barcode.reversed = true;
+  barcode.runs = "";
+  const negative = draw("H", "baseline", 0, opts);
+  assert.deepEqual(negative, [[0, 800], [1100, 1200], [800, 1100], [800, 1100], [100, 800]]);
+});
+
 test("a bottom-left frame lifts descenders and preserves space above the baseline", t => {
   const draw = fixture(t);
   for (const angle of [0, 90]) {
@@ -121,6 +136,17 @@ test("automatic negative text includes the descender and symmetric clearance on 
         [-200 - margin, 400 + margin], [-200, 400],
       ]);
     }
+  }
+});
+
+test("centered automatic knockout follows the current ink after the string changes", t => {
+  const draw = fixture(t);
+  const options = { inverted: true, knockoutMargin: 0.254, boxWidth: 0, boxHeight: 0, align: "center" };
+  for (const angle of [0, 90]) {
+    const box = text => draw(text, "center", angle, options, true)[0];
+    assert.deepEqual(box("H"), [-250, 250]);
+    assert.deepEqual(box("HHH"), [-750, 750]);
+    assert.deepEqual(draw("g", "center", angle, options), [[-400, 400], [-300, 300]]);
   }
 });
 
@@ -221,4 +247,16 @@ test("positive descender restores a wrapped WinDescent only with both signed met
   // The signed cell height is 770. An unrelated large unsigned value stays intact.
   assert.deepEqual(draw(30), [[0, 1039]]);
   assert.deepEqual(draw(-30), [[0, 12]]);
+});
+
+test("barcode modules round once in AU before mirror and sheet projection", t => {
+  const points = [];
+  const plot = (x, y) => {
+    points.push(Math.round(-x / 0.00000254));
+    return [x, y];
+  };
+  const barcode = { left: 0, bottom: 0, width: 2.54, height: 3.048, inner: 2.54,
+    fixed: true, code39: false, runs: "111", reversed: false, plot };
+  fixture(t)("H", "bottom", 0, {barcode});
+  assert.deepEqual(points.map(x => x || 0), [0,333333,333333,0,666666,999999,999999,666666]);
 });

@@ -1,6 +1,11 @@
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MODULE_H
@@ -67,16 +72,38 @@ static void emit_oncurve_polyline(FT_Outline *o) {
     }
 }
 
+/* 扩展输入只从标准输入读取。两个小端计数依次为字面字节数、额外码点数。 */
+static int read_u32(uint32_t *value) {
+    unsigned char p[4];
+    if (fread(p, 1, 4, stdin) != 4) return 0;
+    *value = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return 1;
+}
+
 int main(int argc, char **argv) {
     /* font ppem interpreter target [embolden_26_6|embX,embY]
        target: 0=normal 1=mono 2=light 3=lcd 4=nohint 5=oncurve-polyline
        embolden: optional isotropic FT_Outline_Embolden, or "x,y" → EmboldenXY */
-    if (argc != 5 && argc != 6) return 1;
+    int subset = argc == 7 && strcmp(argv[6], "--subset") == 0;
+    if (argc != 5 && argc != 6 && !subset) return 1;
+    unsigned char *sfnt = NULL;
+    uint32_t length = 0, extra = 0;
+    if (subset) {
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+#endif
+        if (!read_u32(&length) || !read_u32(&extra) || length > INT32_MAX || extra > 0x110000) return 1;
+        if (length) {
+            sfnt = malloc(length);
+            if (!sfnt || fread(sfnt, 1, length, stdin) != length) return 1;
+        }
+    }
     FT_Library ft; FT_Face face;
     if (FT_Init_FreeType(&ft)) return 2;
     FT_UInt version = atoi(argv[3]);
     FT_Property_Set(ft, "truetype", "interpreter-version", &version);
-    if (FT_New_Face(ft, argv[1], 0, &face)) return 3;
+    /* 同一份已校验的独立目录供 OpenType 与 FreeType 使用，内存只在本进程有效。 */
+    if (sfnt ? FT_New_Memory_Face(ft, sfnt, length, 0, &face) : FT_New_Face(ft, argv[1], 0, &face)) return 3;
     int ppem = atoi(argv[2]);
     if (FT_Set_Pixel_Sizes(face, 0, ppem)) return 4;
     FT_Outline_Funcs funcs = { move, line, quad, cubic, 0, 0 };
@@ -101,8 +128,14 @@ int main(int argc, char **argv) {
     else if (target == 6) { flags |= FT_LOAD_FORCE_AUTOHINT | FT_LOAD_TARGET_NORMAL; }
     else flags |= FT_LOAD_TARGET_NORMAL;
     printf("{");
-    for (unsigned c=32;c<=8212;c++) {
-        if (c>127 && c<8192) continue;
+    for (uint32_t slot=32;slot<=8212+extra;slot++) {
+        if (slot>127 && slot<8192) continue;
+        uint32_t c=slot;
+        if (slot>8212) {
+            if (!read_u32(&c) || c>0x10ffff || (c>=0xd800 && c<=0xdfff)) return 1;
+            /* 保留字体缺字行为，不能把 .notdef 当作该码点的正式字形。 */
+            if (!FT_Get_Char_Index(face, c)) continue;
+        }
         if (FT_Load_Char(face, c, flags)) return 5;
         /* strength in 26.6 font units (≈ ppem×64/24 for GDI-ish fake bold). */
         if (embX != 0 || embY != 0) {
@@ -133,5 +166,6 @@ int main(int argc, char **argv) {
     }
     printf("}\n");
     FT_Done_Face(face);
+    free(sfnt);
     FT_Done_FreeType(ft);
 }

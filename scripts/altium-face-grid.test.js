@@ -1,0 +1,69 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const opentype = require("opentype.js");
+const { altiumFaceDevice } = require("../lib/altium-face-grid");
+
+const font = {
+  unitsPerEm: 1000, tables: {},
+  charToGlyph: ch => ({
+    index: ch === "H" ? 1 : 0, advanceWidth: 500,
+    getBoundingBox: () => ({x1: 0, y1: 0, x2: 300, y2: 700}),
+  }),
+};
+
+function label(size, device = 1920) {
+  const pitch = Math.floor(size / device);
+  return {text: "HHHH", size, width: Math.round(device * 1.8) * pitch,
+    height: Math.round(device * 0.7) * pitch};
+}
+
+test("joint AU constraints require one device and an exact outline witness", () => {
+  const rows = [label(1500000), label(936348)];
+  assert.equal(altiumFaceDevice(font, 1000, rows, (_, d, em) => d === em), 1920);
+  assert.equal(altiumFaceDevice(font, 1000, [...rows], () => false), null);
+  const conflict = {...rows[1], width: rows[1].width + 1};
+  assert.equal(altiumFaceDevice(font, 1000, [rows[0], conflict], () => true), null);
+  assert.equal(altiumFaceDevice(font, 1000, [{...rows[0], text: "?"}], () => true), null);
+  assert.equal(altiumFaceDevice(font, 1000, [label(1500000, 1000), label(936348, 1000)], () => true), null);
+});
+
+test("a padded frame cannot supply the width of a free label", () => {
+  const rows = [label(1500000), label(936348)];
+  const padded = {...rows[0], width: rows[0].width + 1, frame: true};
+  assert.equal(altiumFaceDevice(font, 1000, [...rows, padded], row => !row.frame), 1920);
+  assert.equal(altiumFaceDevice(font, 1000, [padded], () => true), null);
+});
+
+const probe = path.join(__dirname, "ft-glyph-outline" + (process.platform === "win32" ? ".exe" : ""));
+test("FreeType accepts an in-memory face and only the requested extra Unicode scalars",
+  {skip: !fs.existsSync(probe)}, () => {
+    const p = new opentype.Path();
+    p.moveTo(0, 0); p.lineTo(50, 300); p.lineTo(200, 0); p.close();
+    const f = new opentype.Font({ familyName: "Subset", styleName: "Regular", unitsPerEm: 1000,
+      ascender: 800, descender: -200, glyphs: [
+        new opentype.Glyph({name: ".notdef", advanceWidth: 500}),
+        ...[65, 0x4e00, 0x4e01, 0x20000].map(unicode =>
+          new opentype.Glyph({name: "uni" + unicode.toString(16), unicode, path: p, advanceWidth: 500})),
+      ]});
+    const bytes = Buffer.from(f.toArrayBuffer());
+    const input = Buffer.alloc(8 + bytes.length + 12);
+    input.writeUInt32LE(bytes.length);
+    input.writeUInt32LE(3, 4);
+    bytes.copy(input, 8);
+    [0x4e00, 0x4e02, 0x20000].forEach((v, i) => input.writeUInt32LE(v, 8 + bytes.length + 4 * i));
+    const read = data => execFileSync(probe, ["unused", "100", "40", "1", "0", "--subset"], {input: data});
+    const rows = JSON.parse(read(input));
+    assert.ok(rows[65].commands.length > 3);
+    assert.deepEqual(rows[0x4e00], rows[65]);
+    assert.deepEqual(rows[0x20000], rows[65]);
+    assert.equal(rows[0x4e01], undefined);
+    assert.equal(rows[0x4e02], undefined);
+    assert.throws(() => read(input.subarray(0, -1)));
+    input.writeUInt32LE(0xd800, input.length - 4);
+    assert.throws(() => read(input));
+  });

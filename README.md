@@ -177,6 +177,8 @@ cmp "$tmp/thermal.json" "$d/thermal.json"
 
 ## AD1000 四路对照
 
+[第九轮丝印与负片铜实测](REPORT_AD1000_9.md) · [四路逐层 CSV](reports/ad1000-round9.csv) · [原片摘要、源字段和阶段对照 JSON](reports/ad1000-round9.json) · [负片回退线复核](scripts/ad1000-plane-tracks.py)。本轮 89 板高精度复测，新增 57 板。243 个非空层位中 144 个四路均达标，99 个仍超限。AD0099 双面丝印达标。AD0914 顶丝印和 AD0617 两层负片铜仅 ASCII 两路达标，AD0482 底丝印仍超限。累计高精度覆盖 306 板，[508 DPI 铜层表](reports/ad1000-copper508.csv)保留 1000 板最近一次实测。
+
 [第八轮实测及未对齐项](REPORT_AD1000_8.md) · [累计 1000 板铜层表](reports/ad1000-copper508.csv) · [本轮逐层四路 CSV](reports/ad1000-round8.csv) · [源字段和复测前后 JSON](reports/ad1000-round8.json)。本轮铜层初筛 561 板，新增 529 板，累计 3517 个层位。修复 ASCII 岛孔截断、含弧板框原点、负片无孔焊盘、单面盖油和反白文本框。71 板高精度复测覆盖 285 个非空层位，151 个四路均达标，134 个仍超限。累计表按整板最近一次实测合并，保留轮次和原片摘要。
 
 [第七轮内层焊盘、铺铜归属及跨层图元复测](REPORT_AD1000_7.md) · [四路逐层 CSV](reports/ad1000-round7.csv) · [源记录及回归 JSON](reports/ad1000-round7.json) · [1000 板源记录清点](scripts/ad1000-material-audit.py)。本轮铜层初筛 127 板，新增 94 板，累计 471 板。41 板的 211 个非空高精度层位有 135 个四路均达标。AD0074、AD0307、AD0669 全层四路通过。AD0121 内层铜和 AD0356 丝印仍超限。
