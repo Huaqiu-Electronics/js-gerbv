@@ -557,6 +557,11 @@ function wrapImage(native, handle, layerOpts, imageOpts = {}) {
     addFlashDrillPaths(x, y, stroke, paths, label) {
       return native.addFlashDrillPaths(handle, x, y, stroke, paths, label);
     },
+    // P 光圈的角度指向局部首顶点，直径为外接圆直径。
+    addFlashRegularPolygon(x, y, diameter, sides, rotationDeg = 0, clear = false) {
+      native.addFlashRegularPolygon(handle, x, y, diameter, sides, rotationDeg, clear);
+      return img;
+    },
     addFlashFreePoly(x, y, pts, rotationDeg, clear) {
       if (typeof native.addFlashFreePoly === "function") {
         native.addFlashFreePoly(handle, x, y, pts, rotationDeg || 0, clear);
@@ -667,8 +672,8 @@ function wrapImage(native, handle, layerOpts, imageOpts = {}) {
     /** @param {number} x @param {number} y @param {number} width */
     createPolyline(x, y, width, clear) {
       requireXY("createPolyline", x, y);
-      if (typeof width !== "number" || !(width > 0)) {
-        throw new Error("createPolyline(x, y, width) requires positive width");
+      if (typeof width !== "number" || !Number.isFinite(width) || width < 0) {
+        throw new Error("createPolyline(x, y, width) requires a non-negative width");
       }
       return wrapPolyline(native, handle, x, y, width, !!clear);
     },

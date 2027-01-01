@@ -6,6 +6,48 @@ const gerbv = require("../index.js");
 
 {
   const assert = require("node:assert/strict");
+  const img = gerbv.createImage({ unit: "mm" });
+  assert.throws(() => img.createPolyline(0, 0, -0.1), /non-negative width/);
+  const pl = img.createPolyline(0, 0, 0);
+  pl.addPolylineLine(10, 0);
+  pl.endPolyline();
+  img.addLine(0, 1, 10, 1, 0);
+  const text = img.exportRs274x().toString("utf8");
+  assert.match(text, /%ADD\d+C,0(?:\.0+)?\*%/);
+  assert.equal((text.match(/D01\*/g) || []).length, 2);
+}
+
+{
+  const assert = require("node:assert/strict");
+  const { PNG } = require("pngjs");
+  const img = gerbv.createImage({ unit: "mm", inchApertureQuantize: true });
+  const d = 2.999994 / Math.cos(Math.PI / 8);
+  for (const n of [2, 4.5, 13]) assert.throws(() => img.addFlashRegularPolygon(3, 3, d, n), RangeError);
+  assert.throws(() => img.addFlashRegularPolygon(3, 3, d, 8, NaN), TypeError);
+  assert.throws(() => img.addFlashRegularPolygon(3, 3, 0, 8), RangeError);
+  img.addFlashRegularPolygon(3, 3, d, 8, 22.5)
+    .addFlashRegularPolygon(8, 3, d, 8, 22.5)
+    .addFlashRegularPolygon(8, 3, d, 8, 22.5, true)
+    .addFlashRegularPolygon(13, 3, d, 8, 0);
+  const text = img.exportRs274x().toString("utf8");
+  assert.match(text, /%ADD\d+P,3\.2471614X8X22\.500000\*%/);
+  assert.equal((text.match(/%ADD\d+P,/g) || []).length, 2);
+  assert.equal((text.match(/D03\*/g) || []).length, 4);
+  assert.match(text, /%LPC\*%[\s\S]*%LPD\*%/);
+  // 同一外接圆，水平边和正 X 顶点的像素不同。反极性复用同一光圈。
+  const png = PNG.sync.read(img.exportPng({
+    dpi: 2540, region: { x: 0, y: 0, width: 16, height: 6 }, padding: 0,
+    background: "#000000", foreground: "#ffffff",
+  }));
+  const at = x => png.data[(300 * png.width + x) * 4];
+  assert.deepEqual([at(300), at(456), at(800), at(1456)], [255, 0, 0, 255]);
+  const metric = gerbv.createImage({ unit: "mm" });
+  metric.addFlashRegularPolygon(0, 0, 3 / Math.cos(Math.PI / 8), 8, 22.5);
+  assert.match(metric.exportRs274x().toString("utf8"), /P,3\.247177X8X22\.500000\*%/);
+}
+
+{
+  const assert = require("node:assert/strict");
   const { PNG } = require("pngjs");
   const image = gerbv.createImage({unit:"mm", inchApertureQuantize:true});
   const box = (x, y, r) => [

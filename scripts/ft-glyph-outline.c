@@ -11,6 +11,7 @@
 #include FT_MODULE_H
 #include FT_OUTLINE_H
 #include FT_SYNTHESIS_H
+#include FT_MULTIPLE_MASTERS_H
 
 static int point(const FT_Vector *p, void *u) {
     char *command = u;
@@ -104,6 +105,41 @@ int main(int argc, char **argv) {
     FT_Property_Set(ft, "truetype", "interpreter-version", &version);
     /* 同一份已校验的独立目录供 OpenType 与 FreeType 使用，内存只在本进程有效。 */
     if (sfnt ? FT_New_Memory_Face(ft, sfnt, length, 0, &face) : FT_New_Face(ft, argv[1], 0, &face)) return 3;
+    /* 标签声明的命名实例通过轴坐标选择。未给出坐标时保持字体默认实例。 */
+    const char *vars = getenv("JSGERBV_FT_VARIATIONS");
+    if (vars && *vars) {
+        FT_MM_Var *mm = NULL;
+        if (!FT_Get_MM_Var(face, &mm) && mm && mm->num_axis) {
+            FT_Fixed *coords = calloc(mm->num_axis, sizeof(FT_Fixed));
+            if (!coords) { FT_Done_MM_Var(ft, mm); return 6; }
+            for (FT_UInt i = 0; i < mm->num_axis; i++) coords[i] = mm->axis[i].def;
+            const char *p = vars;
+            while (*p) {
+                char tag[5] = {0};
+                double value = 0;
+                int used = 0;
+                if (sscanf(p, "%4[^=]=%lf%n", tag, &value, &used) != 2) { free(coords); FT_Done_MM_Var(ft, mm); return 6; }
+                for (FT_UInt i = 0; i < mm->num_axis; i++) {
+                    char axis[5] = {
+                        (char)(mm->axis[i].tag >> 24),
+                        (char)(mm->axis[i].tag >> 16),
+                        (char)(mm->axis[i].tag >> 8),
+                        (char)mm->axis[i].tag,
+                        0
+                    };
+                    if (!strcmp(axis, tag)) coords[i] = (FT_Fixed)(value * 65536.0);
+                }
+                p += used;
+                if (*p == ',') p++;
+                else if (*p) { free(coords); FT_Done_MM_Var(ft, mm); return 6; }
+            }
+            if (FT_Set_Var_Design_Coordinates(face, mm->num_axis, coords)) {
+                free(coords); FT_Done_MM_Var(ft, mm); return 6;
+            }
+            free(coords);
+            FT_Done_MM_Var(ft, mm);
+        }
+    }
     int ppem = atoi(argv[2]);
     if (FT_Set_Pixel_Sizes(face, 0, ppem)) return 4;
     FT_Outline_Funcs funcs = { move, line, quad, cubic, 0, 0 };

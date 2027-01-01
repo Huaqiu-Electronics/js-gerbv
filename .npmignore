@@ -1,3 +1,7 @@
 examples/
 scripts/
 .idea/
+reports/
+REPORT_*.md
+Test.md
+.github/

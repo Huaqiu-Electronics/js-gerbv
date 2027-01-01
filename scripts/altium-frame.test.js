@@ -80,6 +80,27 @@ test("a bottom-left frame lifts descenders and preserves space above the baselin
   }
 });
 
+test("a centered frame keeps the baseline half an ink height below the frame center", t => {
+  const draw = fixture(t);
+  // "+" occupies 150..550. Its ink sits above the baseline, so the frame
+  // centers the ink height on the baseline instead of the ink midpoint.
+  for (const angle of [0, 90]) {
+    assert.deepEqual(draw("+", "center", angle, { align: "center" }), [[-50, 350]]);
+    assert.deepEqual(draw("H", "center", angle, { align: "center" }), [[-350, 350]]);
+    assert.deepEqual(draw("g", "center", angle, { align: "center" }), [[-300, 300]]);
+  }
+});
+
+test("a bottom-center frame keeps the baseline on the frame bottom", t => {
+  const draw = fixture(t);
+  for (const angle of [0, 90]) {
+    const frame = { align: "center" };
+    assert.deepEqual(draw("g", "bottom", angle, frame), [[0, 600]]);
+    assert.deepEqual(draw("+", "bottom", angle, frame), [[150, 550]]);
+    assert.deepEqual(draw("+", "bottom", angle, { align: "right" }), [[150, 550]]);
+  }
+});
+
 test("centered ink measurements must determine one common device grid", t => {
   const draw = fixture(t);
   const opts = { boxWidth: 0, boxHeight: 0, align: "center", altiumDeviceEm: 13 };
@@ -113,6 +134,42 @@ test("only the Windows Symbol encoding maps a byte into the F000 page", t => {
   assert.deepEqual(unicode("C", "baseline"), []);
   assert.deepEqual(symbol("C", "baseline"), [[0, 530]]);
   assert.deepEqual(symbol("\uf043", "baseline"), unicode("\uf043", "baseline"));
+});
+
+test("a symbol face keeps a byte that already owns an outline", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-symbol-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = path.join(dir, "logo.otf");
+  const glyphs = [new opentype.Glyph({ name: ".notdef", advanceWidth: 500 })];
+  for (const [name, high] of [["A", 640], ["\uf041", 0]]) {
+    const p = new opentype.Path();
+    if (high) {
+      p.moveTo(0, 0);
+      p.lineTo(0, high);
+      p.lineTo(300, high);
+      p.lineTo(300, 0);
+      p.close();
+    }
+    glyphs.push(new opentype.Glyph({ name, unicode: name.charCodeAt(0), path: p, advanceWidth: 500 }));
+  }
+  const font = new opentype.Font({
+    familyName: "LogoFixture", styleName: "Regular", unitsPerEm: 1000,
+    ascender: 800, descender: -200, glyphs,
+  });
+  const data = Buffer.from(font.toArrayBuffer());
+  const table = data.readUInt32BE(data.indexOf("cmap") + 8);
+  data.writeUInt16BE(0, table + 6);
+  fs.writeFileSync(fontFile, data);
+  const span = [];
+  addText({ __drawContour(points) {
+    span.push([Math.min(...points.map(p => p.y)), Math.max(...points.map(p => p.y))]);
+  } }, 0, 0, "A", {
+    layout: "altium", fontFile, height: 2.54, boxHeight: 20, boxWidth: 20,
+    valign: "baseline", altiumDeviceEm: 1000, ttfOutlineEngine: "opentype",
+    ttfSnapDeviceGrid: true,
+  });
+  assert.equal(span.length, 1);
+  assert.ok(span[0][1] > span[0][0]);
 });
 
 test("a centered rectangle aligns both short and tall ink about its midpoint", t => {
@@ -247,6 +304,142 @@ test("positive descender restores a wrapped WinDescent only with both signed met
   // The signed cell height is 770. An unrelated large unsigned value stays intact.
   assert.deepEqual(draw(30), [[0, 1039]]);
   assert.deepEqual(draw(-30), [[0, 12]]);
+});
+
+test("a declared variable-font instance selects the named axis coordinates", t => {
+  const pcb = "/Users/xiejing/huaqiu/PCB_V5/temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards/AD0948/AD0948.PcbDoc";
+  if (!fs.existsSync(pcb)) {
+    t.skip("AD0948 sample is not available");
+    return;
+  }
+  const { variableFontCoordinates } = require("../lib/variable-font.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-varfont-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = path.join(dir, "bahnschrift.ttf");
+  const load = (file) => require(path.join("/Users/xiejing/huaqiu/PCB_V5/lite/dist", file));
+  const { AltiumCfb } = load("src/altium/cfb");
+  const { parseAltiumEmbeddedFonts } = load("src/altium/fontScan");
+  const cfb = new AltiumCfb();
+  cfb.open(pcb);
+  const faces = [];
+  parseAltiumEmbeddedFonts(cfb, faces, []);
+  const face = faces.find((item) => /Bahnschrift/i.test(item.familyName));
+  assert.ok(face);
+  fs.writeFileSync(fontFile, face.data);
+  assert.deepEqual(variableFontCoordinates(fontFile, "Bahnschrift SemiBold"), { wght: 600, wdth: 100 });
+  assert.equal(variableFontCoordinates(fontFile, "Bahnschrift"), null);
+  const width = (family) => {
+    const contours = [];
+    addText({ __drawContour(points) { contours.push(points); } }, 0, 0, "E", {
+      layout: "altium", fontFile, fontFamily: family, height: 4,
+      align: "left", valign: "baseline", altiumDeviceEm: 1400,
+      ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype",
+    });
+    let x0 = Infinity, x1 = -Infinity;
+    for (const pts of contours) for (const p of pts) {
+      x0 = Math.min(x0, p.x);
+      x1 = Math.max(x1, p.x);
+    }
+    return x1 - x0;
+  };
+  const regular = width("Bahnschrift");
+  const semibold = width("Bahnschrift SemiBold");
+  assert.ok(semibold > regular + 0.02, `${semibold} vs ${regular}`);
+});
+
+test("an overlapping crossbar stays solid instead of clearing the stem", t => {
+  const gerbv = require("../index.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-crossbar-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = path.join(dir, "crossbar.otf");
+  const rect = (x0, y0, x1, y1) => {
+    const p = new opentype.Path();
+    p.moveTo(x0, y0);
+    p.lineTo(x0, y1);
+    p.lineTo(x1, y1);
+    p.lineTo(x1, y0);
+    p.close();
+    return p;
+  };
+  const e = new opentype.Path();
+  for (const part of [rect(0, 0, 80, 700), rect(40, 0, 300, 80), rect(40, 310, 260, 390), rect(40, 620, 300, 700)]) {
+    for (const cmd of part.commands) e.commands.push(cmd);
+  }
+  const o = new opentype.Path();
+  for (const cmd of rect(0, 0, 400, 700).commands) o.commands.push(cmd);
+  for (const cmd of rect(80, 80, 320, 620).commands) o.commands.push(cmd);
+  const font = new opentype.Font({
+    familyName: "CrossbarFixture", styleName: "Regular", unitsPerEm: 1000,
+    ascender: 800, descender: -200,
+    glyphs: [
+      new opentype.Glyph({ name: ".notdef", advanceWidth: 500 }),
+      new opentype.Glyph({ name: "E", unicode: 69, path: e, advanceWidth: 400 }),
+      new opentype.Glyph({ name: "O", unicode: 79, path: o, advanceWidth: 500 }),
+    ],
+  });
+  fs.writeFileSync(fontFile, Buffer.from(font.toArrayBuffer()));
+  const plot = (text) => {
+    const img = gerbv.createImage({ unit: "mm" });
+    addText(img, 0, 0, text, {
+      layout: "altium", fontFile, height: 2.54, align: "left", valign: "baseline",
+      altiumDeviceEm: 1000, ttfOutlineEngine: "opentype",
+    });
+    return img.exportRs274x().toString("utf8");
+  };
+  assert.equal(plot("E").includes("%LPC*%"), false);
+  assert.equal(plot("O").includes("%LPC*%"), true);
+});
+
+test("a solid island inside a counter stays filled", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-island-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = path.join(dir, "island.otf");
+  const rect = (x0, y0, x1, y1) => {
+    const p = new opentype.Path();
+    p.moveTo(x0, y0);
+    p.lineTo(x0, y1);
+    p.lineTo(x1, y1);
+    p.lineTo(x1, y0);
+    p.close();
+    return p;
+  };
+  const glyph = new opentype.Path();
+  // Outer ring, counter, and a solid mark whose edge sits just outside the counter.
+  for (const part of [rect(0, 0, 700, 700), rect(80, 80, 620, 620), rect(200, 200, 500, 500)]) {
+    for (const cmd of part.commands) glyph.commands.push(cmd);
+  }
+  const font = new opentype.Font({
+    familyName: "IslandFixture", styleName: "Regular", unitsPerEm: 1000,
+    ascender: 800, descender: -200,
+    glyphs: [
+      new opentype.Glyph({ name: ".notdef", advanceWidth: 500 }),
+      new opentype.Glyph({ name: "Q", unicode: 81, path: glyph, advanceWidth: 800 }),
+    ],
+  });
+  fs.writeFileSync(fontFile, Buffer.from(font.toArrayBuffer()));
+  const drawn = [];
+  addText({ __drawContour(points, clear) { drawn.push({ clear: !!clear, n: points.length }); } }, 0, 0, "Q", {
+    layout: "altium", fontFile, height: 2.54, align: "left", valign: "baseline",
+    altiumDeviceEm: 1000, ttfOutlineEngine: "opentype",
+  });
+  assert.deepEqual(drawn.map(item => item.clear), [false, true, false]);
+});
+
+test("a declared inverted stroke rectangle fills the source box even when the label is blank", () => {
+  const drawn = [];
+  addText({
+    __drawContour(points, clear) { drawn.push({ clear: !!clear, points }); },
+    addLine() {},
+  }, 0, 0, "      ", {
+    layout: "altium", height: 1.016, align: "center", valign: "middle",
+    inverted: true, invertedRect: true, boxWidth: 11.2655, boxHeight: 2.27014, angle: 90,
+  });
+  assert.equal(drawn.length, 1);
+  assert.equal(drawn[0].clear, false);
+  const xs = drawn[0].points.map(p => p.x);
+  const ys = drawn[0].points.map(p => p.y);
+  assert.ok(Math.abs(Math.max(...xs) - Math.min(...xs) - 2.27014) < 1e-6);
+  assert.ok(Math.abs(Math.max(...ys) - Math.min(...ys) - 11.2655) < 1e-6);
 });
 
 test("barcode modules round once in AU before mirror and sheet projection", t => {

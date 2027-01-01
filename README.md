@@ -77,6 +77,8 @@ const multi = doc.exportPng({ dpi: 150, region: { minX: 0, minY: 0, maxX: 50, ma
 
 输入与导出单位由 `createImage({ unit })` 指定（默认 `mm` → `%MOMM*%`；`inch` → `%MOIN*%`）。坐标与孔径按该单位存储并写出；`precision` 为保留的小数位。PNG 的 `dpi` 仍按物理 inch 换算。
 
+`createPolyline`、`addLine` 和 `addArc` 接受线宽 0。RS-274X 写出圆形零孔径，栅格化不产生油墨。负值和 NaN 仍拒绝。
+
 颜色优先级（绘制时写入每个图元）：**网络色 > 对象色 > 层色**。
 
 `backend` 常量为 `"pure-js"`。
@@ -116,7 +118,7 @@ node examples/example.js examples/out holes curves
 | `img.setObjectColor(c\|null)` | 对象色 |
 | `img.setNetColor(c\|null)` | 网络色（最高优先） |
 | `img.addText(x,y,text,opts?)` | 矢量文字。默认 Newstroke，`fontFile:"system"` 或字体路径可启用轮廓字体。 |
-| `img.createPolyline(x,y,w)` | 多段线起点 + 线宽 |
+| `img.createPolyline(x,y,w)` | 多段线起点 + 线宽。`w` 可为 0，对应零孔径笔画。 |
 | `img.createPolygon(x,y)` | region 起点 |
 | `poly.createHole` / `addCircleHole` / `endArea` | 孔与闭合 |
 | `img.exportRs274x()` / `exportDrill()` | 导出 Buffer |
@@ -128,6 +130,17 @@ node examples/example.js examples/out holes curves
 常规 KiCad 轮廓字体文本中的 `~{…}` 按 KiCad 字形进宽定位上划线。上划线使用文本的线宽，并随文字一起对齐、旋转和镜像。
 
 完整描边表取自 KiCad 10.0.0 的 `common/newstroke_font.cpp`（提交 `9ebcf62081014ae6480237526d6a8d13b393951e`）。用 `python3 scripts/import-kicad-newstroke.py /path/to/common/newstroke_font.cpp` 可重新生成数据和许可声明。
+
+## 标准正多边形光圈
+
+`img.addFlashRegularPolygon(x, y, diameter, sides, rotationDeg, clear)` 在中心点用标准 Gerber P 光圈闪一次。直径是外接圆直径，和坐标使用相同单位。边数取 3 至 12 的整数。角度从正 X 轴逆时针量到第一个顶点，默认为 0°。最后一个参数为 `true` 时清除该区域。
+
+对边距为 3 mm、上下两边水平的正八边形可写成
+
+```js
+const img = gerbv.createImage({ unit: "mm" });
+img.addFlashRegularPolygon(10, 20, 3 / Math.cos(Math.PI / 8), 8, 22.5);
+```
 
 ## 多轮廓光圈
 
@@ -177,6 +190,30 @@ cmp "$tmp/thermal.json" "$d/thermal.json"
 
 ## AD1000 四路对照
 
+[第十六轮字形嵌套实测](REPORT_AD1000_16.md) · [逐层 CSV](reports/ad1000-round16.csv) · [四路结果与原片摘要](reports/ad1000-round16.json)。子环按内部点判断是否落在父环内。重叠横笔仍保持实心，字腔里的实心岛重新填回。AD0892 底丝印四路回到 54.8737 / 37.8426 mm²。AD0948 顶丝印保持 1.1657 mm²。AD0492 顶丝印 Lite 从 3.7998 mm² 降到 3.5212 mm²。本轮 14 板、28 个丝印层位，10 个四路达标，17 个仍超限，1 个空原片缺输出。
+
+子环的内部点落在父环内才算嵌套。分离横笔的内部点在竖笔外，仍按实心轮廓输出。
+
+[第十五轮可变字体与换行实测](REPORT_AD1000_15.md) · [逐层 CSV](reports/ad1000-round15.csv) · [四路结果与原片摘要](reports/ad1000-round15.json)。标签声明的可变字体命名实例按该实例出轮廓，重叠横笔保持实心，单独的 CR 按换行导入。AD0948 顶丝印四路从 6.3066 mm² 降到 1.1657 mm²。AD0492 顶丝印 Lite 从 5.6854 mm² 降到 3.7998 mm²。本轮 13 板、26 个丝印层位，11 个四路达标，13 个仍超限，2 个空原片缺输出。
+
+标签名与可变字体的家族名、命名实例名完全一致时，按该实例的轴坐标出轮廓。源文本的 CR、LF 和 CRLF 都收成换行。
+
+[第十四轮居中框实测](REPORT_AD1000_14.md) · [逐层 CSV](reports/ad1000-round14.csv) · [四路结果与原片摘要](reports/ad1000-round14.json)。单行正片 TrueType 居中框在墨区整体高于基线时，按墨区高度放置基线。AD0160 底丝印四路从 13.2316 mm² 降到 2.0959 mm²。AD0010 顶丝印四路从 5.0217 mm² 降到 0.6237 mm²。本轮 6 板、12 个丝印层位，9 个四路达标，2 个仍超限，1 个空原片缺输出。
+
+单行正片 TrueType 居中框在墨区底边高于基线时，基线落在框心下方半个墨区高度。墨区到达或低于基线时，仍把墨区中心放到框心。无框居中文字继续按墨区中心对齐。
+
+[第十三轮大面积丝印核对](REPORT_AD1000_13.md)。该轮复测 6 板上下丝印，数值与第十二轮相同，没有改导入或出片。AD0892 底丝印的二进制与 ASCII 差来自 `.ProjectAuthor`、`.ProjectDate` 的源坐标。
+
+[第十二轮 TrueType 底对齐框实测](REPORT_AD1000_12.md)。单行 TrueType 底对齐框按基线落在框底。AD0160 底丝印四路从 45.4986 mm² 降到 13.2316 mm²。该轮 15 板、30 个丝印层位，11 个四路达标，18 个仍超限，1 个空原片缺输出。AD0542 底丝印等大面积差仍在。
+
+单行正片 TrueType 框在底对齐时保留基线到墨区底边的留白。左下、底中、底右使用同一条基线，不再把墨区底边贴到框底。
+
+[第十一轮零宽笔画实测](REPORT_AD1000_11.md) · [逐层 CSV](reports/ad1000-round11.csv) · [四路结果与原片摘要](reports/ad1000-round11.json)。源 WIDTH=0 按零孔径出片。AD0315 顶丝印四路从 145.6089 mm² 降到 1.5859 mm²。本轮 37 板、76 个层位，48 个四路达标，23 个仍超限，5 个空原片缺输出。AD0542 底丝印等大面积差仍在。
+
+Lite 与 V5 导入 Altium Track、Arc 时保留显式零线宽。正式 `graphic_path` 与 Gerber 圆形零孔径与样例原件一致，不把零宽改写成 0.15 mm。
+
+[第十轮丝印与负片铜实测](REPORT_AD1000_10.md) · [逐层 CSV](reports/ad1000-round10.csv) · [原片摘要与四路核验 JSON](reports/ad1000-round10.json)。本轮 82 板、255 个层位，166 个四路达标，77 个仍超限，12 个空原片缺输出。AD0617 两层负片铜、AD0448 与 AD0690 双面丝印达标，AD0482 底丝印仍超限。累计高精度覆盖 365 板。
+
 [第九轮丝印与负片铜实测](REPORT_AD1000_9.md) · [四路逐层 CSV](reports/ad1000-round9.csv) · [原片摘要、源字段和阶段对照 JSON](reports/ad1000-round9.json) · [负片回退线复核](scripts/ad1000-plane-tracks.py)。本轮 89 板高精度复测，新增 57 板。243 个非空层位中 144 个四路均达标，99 个仍超限。AD0099 双面丝印达标。AD0914 顶丝印和 AD0617 两层负片铜仅 ASCII 两路达标，AD0482 底丝印仍超限。累计高精度覆盖 306 板，[508 DPI 铜层表](reports/ad1000-copper508.csv)保留 1000 板最近一次实测。
 
 [第八轮实测及未对齐项](REPORT_AD1000_8.md) · [累计 1000 板铜层表](reports/ad1000-copper508.csv) · [本轮逐层四路 CSV](reports/ad1000-round8.csv) · [源字段和复测前后 JSON](reports/ad1000-round8.json)。本轮铜层初筛 561 板，新增 529 板，累计 3517 个层位。修复 ASCII 岛孔截断、含弧板框原点、负片无孔焊盘、单面盖油和反白文本框。71 板高精度复测覆盖 285 个非空层位，151 个四路均达标，134 个仍超限。累计表按整板最近一次实测合并，保留轮次和原片摘要。
@@ -210,6 +247,10 @@ python3 ../PCB_V5/temp-samples/Altium_400plus_2/AD_four_circles_20261223/verify.
 ## Altium 字形与反白框
 
 Lite 与 V5 从 Texts6 和 ASCII Text 读取不带框、非反白的笔画字和 TrueType 文字时，按原始 AU 换算落笔点和正字高。自由 TrueType 文字使用显式对齐点时，两轴也保留源精度。字形变换前不吸附公制网格。缺失、零值、负值仍按原有字高规则处理。
+
+单行正片 TrueType 文本框在底对齐时，基线落在框底。字形底边高于基线的留白留在框内，只有下伸部低于基线时才抬高基线。左下、底中和底右使用同一规则。
+
+单行正片 TrueType 文本框在居中对齐时，若墨区整体高于基线，基线落在框心下方半个墨区高度。墨区到达或低于基线时，墨区中心落在框心。无框居中文字仍按墨区中心对齐。
 
 内置笔画字库中部分顶点只保存四位小数。Default 的字格除数为 6.00194，Sans 和 Serif 为 21.0045。以十分格为单位反解后，只有重新编码与原值完全相等才恢复字格坐标。字距保持原值。完成排版、镜像和旋转后才按绘图网格取整。例如 Sans 的 0.8093 不能由第 17 格精确回写，按原值绘制。解码时不读取样例文件。
 
