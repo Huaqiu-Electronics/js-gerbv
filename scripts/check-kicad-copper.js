@@ -211,7 +211,8 @@ function inspectCopper(project, expectedGroups) {
     }
     const chain = edges.map((s, i) => {
       checkManufacturingRow(s, "copper_pour_segment");
-      assert.ok(!s.extra_json, "铜段含额外 JSON");
+      // 文本 HQPCBX 会将省略的可空列还原为表头中的 NULL 标记。
+      assert.ok(!s.extra_json || s.extra_json === "NULL", "铜段含额外 JSON");
       if (i) assert.notEqual(integer(edges[i - 1].seq_no), integer(s.seq_no), "段序号重复");
       const next = edges[(i + 1) % edges.length];
       assert.equal(integer(s.x2), integer(next.x1), "轮廓端点 X 不连续");
@@ -229,7 +230,8 @@ function inspectCopper(project, expectedGroups) {
         assert.ok(Number.isFinite(sweep) && sweep !== 0, "铜区圆弧缺少有符号扫角");
         clockwise = Number(sweep < 0);
       }
-      return [type, ...coords, ...[s.cx, s.cy, s.radius].map(integer), clockwise];
+      const arc = [s.cx, s.cy, s.radius].map(v => type === 1 && v === "NULL" ? 0 : integer(v));
+      return [type, ...coords, ...arc, clockwise];
     });
     return [integer(contour.contour_type), base ? closedDigest(chain) : digest(chain)];
   }

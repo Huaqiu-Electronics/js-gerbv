@@ -7,6 +7,24 @@ const { createImage } = require("../index.js");
 // 图纸坐标大于零，相对坐标一正一负，原点本身不在 254 nm 的整数倍上。
 const opts = { unit: "mm", plotGridNm: 254, plotGridOriginX: 1.001, plotGridOriginY: 2.003 };
 
+test("Altium rotated squares snap the diagonal once and retain the vertex angle", () => {
+  const image = createImage(opts);
+  const alt = { altiumRotRect: true };
+  image.addFlashRotRect(1, 2, 0.55, 0.55, 45, alt);
+  image.addFlashRotRect(2, 3, 0.55, 0.55, -22.5, alt);
+  image.addFlashRotRect(3, 4, 0.55, 0.55, 202.5, alt, true);
+  // 普通矩形与未指定 Altium 输出的正方形保留原来的宏。
+  image.addFlashRotRect(4, 5, 0.55, 0.50, -22.5, alt);
+  image.addFlashRotRect(5, 6, 0.55, 0.55, 22.5);
+  const film = image.exportRs274x().toString("ascii");
+  assert.match(film, /%ADD10P,0\.777748X4X0\.000000\*%/);
+  assert.match(film, /%ADD11P,0\.777748X4X22\.500000\*%/);
+  assert.match(film, /%ADD12P,0\.777748X4X67\.500000\*%/);
+  assert.match(film, /%LPC\*%[\s\S]*D12\*[\s\S]*D03\*[\s\S]*%LPD\*%/);
+  assert.match(film, /%ADD13ROTATEDRECTD13\*%/);
+  assert.match(film, /%ADD14RotRect,/);
+});
+
 test("relative flash coordinates and aperture lengths use different origins", () => {
   const image = createImage(opts);
   image.addFlashCircle(1.101, 1.903, 0.55, false);

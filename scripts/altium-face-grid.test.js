@@ -39,6 +39,25 @@ test("a padded frame cannot supply the width of a free label", () => {
   assert.equal(altiumFaceDevice(font, 1000, [padded], () => true), null);
 });
 
+test("baseline ink needs a unique grid and exact outlines for every label", () => {
+  const face = { ...font, charToGlyph: ch => ({
+    ...font.charToGlyph(ch),
+    getBoundingBox: () => ({ x1: 22, y1: -10, x2: 334, y2: 712 }),
+  }) };
+  // 两个边界各自落在相邻的整数线上。单纯四舍五入与单色字形的内缘不同。
+  const row = { text: "HHHH", baseline: true, size: 1234567, width: 3151 * 709, height: 1255 * 709 };
+  const solve = (rows, accept = () => true) => altiumFaceDevice(face, 1000, rows, accept);
+  assert.equal(solve([row], (_, device, em) => device === em), 1739);
+  assert.equal(solve([{ ...row, baseline: false }]), null);
+  assert.equal(solve([row, { ...row }], r => r === row), null);
+  assert.equal(solve([row, { ...row, width: row.width + 1 }]), null);
+  assert.equal(solve([row, { ...row, frame: true }]), null);
+  assert.equal(solve([row, { ...row, text: "?" }]), null);
+  // 同一段文字在更小的整 AU 间距下出现多解。不能从中试选一个设备。
+  const ambiguous = { ...row, size: 1739 * 3, width: 3151 * 3, height: 1255 * 3 };
+  assert.equal(solve([ambiguous], () => assert.fail("ambiguous grid")), null);
+});
+
 const probe = path.join(__dirname, "ft-glyph-outline" + (process.platform === "win32" ? ".exe" : ""));
 test("FreeType accepts an in-memory face and only the requested extra Unicode scalars",
   {skip: !fs.existsSync(probe)}, () => {

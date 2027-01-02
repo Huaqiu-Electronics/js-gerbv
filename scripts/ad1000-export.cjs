@@ -21,10 +21,14 @@ const out = path.resolve(dest, id, route);
 const file = path.join(out, "x.hqpcbx");
 const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
+// 这一批 AD25 作业的名义设备字高由独立源尺寸约束确定，见 ad1000-font-device.cjs。
+// 同一作业四路共用配置。已有唯一墨区字格的文字仍按自身量化结果排版。
+const jobFont = Object.freeze({ altiumDeviceEm: 1080 });
+
 // ASCII 和部分 V5 工程不携带字库。仅在缺字报错时提供同板 EmbeddedFonts6
 // 中该族的字面，逐份校验并记录摘要。绝不借用另一块板或修改工程里的标签。
 function plot(project, fonts) {
-  const render = () => projectToGerberFiles(project, { vendor: "auto" });
+  const render = () => projectToGerberFiles(project, { vendor: "auto", overrides: { font: jobFont } });
   try { return render(); }
   catch (error) {
     let family = /needs a TTF\/OTF font.*\(family=(.*)\)\./.exec(error.message)?.[1];
@@ -43,7 +47,11 @@ function plot(project, fonts) {
               !["ttf","otf"].includes(face.format)) continue;
           const hash = sha(face.data);
           if (hash !== face.contentSha256) throw Error("EmbeddedFonts6 checksum mismatch");
-          const name = family + (face.weight >= 600 ? " Bold" : "") + (face.italic ? " Italic" : "");
+          // 有些字体的完整名称本身就是字族名，且没有独立样式名。
+          // 这类字面必须按声明的全名查找，重复追加字重会导致文件名与源名称不符。
+          const namedFace = !face.styleName && face.displayName === face.familyName;
+          const name = namedFace ? family
+            : family + (face.weight >= 600 ? " Bold" : "") + (face.italic ? " Italic" : "");
           if (fonts[name] && fonts[name] !== hash) throw Error("ambiguous embedded font " + name);
           fonts[name] = hash;
           fs.writeFileSync(path.join(dir, name + "." + face.format), face.data);
@@ -141,6 +149,7 @@ function exportBoard() {
     details.excludedUserLabels = nonSilk.length - kept.length;
     view.rows = name => name === "graphic_label" ? kept : rows(name);
   }
+  details.jobFont = jobFont;
   const { files } = plot(view, details.fonts);
   for (const f of files) {
     // 禁止保存排除了文字的片。允许同一次制造输出再作铜层初筛。

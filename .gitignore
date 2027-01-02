@@ -18,5 +18,11 @@ CMakeFiles/
 /scripts/ft-kicad-outline
 /Test.md
 /reports/
-/scripts/
+/scripts/*
+!/scripts/ad1000-font-device.cjs
+!/scripts/ad1000-frame-audit.cjs
+!/scripts/ad1000-rule-audit.cjs
+!/scripts/ad1000-stack-audit.cjs
+!/scripts/ad1000-film-keepout-audit.cjs
+!/scripts/altium-job-font.test.js
 REPORT_*.md

@@ -64,6 +64,18 @@ function fixture() {
   return { ...tables, rows: key => tables[key] };
 }
 
+test("直线铜段允许 HQPCBX 的 NULL 缺省标记，仍拒绝额外 JSON 和圆弧缺失的圆心", () => {
+  const p = fixture();
+  const before = inspectCopper(p);
+  const edge = p.copper_pour_segment[0];
+  Object.assign(edge, { cx: "NULL", cy: "NULL", radius: "NULL", sweep_angle_deg: "NULL", extra_json: "NULL" });
+  assert.deepEqual(inspectCopper(p), before);
+  edge.extra_json = "{}";
+  assert.throws(() => inspectCopper(p), /铜段含额外 JSON/);
+  Object.assign(edge, { segment_type: 2, sweep_angle_deg: "90", extra_json: "NULL", radius: "1" });
+  assert.throws(() => inspectCopper(p), /安全整数/);
+});
+
 test("铜区属性不能夹带源几何或填充选项", () => {
   const p = fixture();
   for (const key of ["raw_geom_json", "fill_options_json", "fill_options"]) {

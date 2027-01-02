@@ -141,7 +141,7 @@ test("a symbol face keeps a byte that already owns an outline", t => {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fontFile = path.join(dir, "logo.otf");
   const glyphs = [new opentype.Glyph({ name: ".notdef", advanceWidth: 500 })];
-  for (const [name, high] of [["A", 640], ["\uf041", 0]]) {
+  for (const [name, high] of [["A", 640], ["\uf041", 0], ["\uf020", 0]]) {
     const p = new opentype.Path();
     if (high) {
       p.moveTo(0, 0);
@@ -150,7 +150,7 @@ test("a symbol face keeps a byte that already owns an outline", t => {
       p.lineTo(300, 0);
       p.close();
     }
-    glyphs.push(new opentype.Glyph({ name, unicode: name.charCodeAt(0), path: p, advanceWidth: 500 }));
+    glyphs.push(new opentype.Glyph({ name, unicode: name.charCodeAt(0), path: p, advanceWidth: name === "\uf020" ? 250 : 500 }));
   }
   const font = new opentype.Font({
     familyName: "LogoFixture", styleName: "Regular", unitsPerEm: 1000,
@@ -170,6 +170,17 @@ test("a symbol face keeps a byte that already owns an outline", t => {
   });
   assert.equal(span.length, 1);
   assert.ok(span[0][1] > span[0][0]);
+  // A space with no outline still owns its advance in the Symbol cmap.
+  const offset = text => {
+    const starts = [];
+    addText({ __drawContour(points) { starts.push(Math.min(...points.map(p => p.x))); } },
+      0, 0, text, {layout: "altium", fontFile, height: 2.54, valign: "baseline",
+        altiumDeviceEm: 1000, ttfOutlineEngine: "opentype", ttfSnapDeviceGrid: true});
+    assert.equal(starts.length, 2);
+    return starts[1] - starts[0];
+  };
+  assert.equal(offset("A A"), offset("A\uf020A"));
+  assert.ok(offset("A A") > offset("AA"));
 });
 
 test("a centered rectangle aligns both short and tall ink about its midpoint", t => {
@@ -290,6 +301,18 @@ test("an explicit Altium stroke face retains its glyph fallback and advances", (
   const normal = render("A?B");
   assert.ok(normal.length > 3);
   assert.deepEqual(render("AŠB"), normal);
+});
+
+test("a zero WinDescent and a zero hhea descender preserve the entire Altium cell", t => {
+  const draw = descent => fixture(t, false, data => {
+    const hhea = data.readUInt32BE(data.indexOf("hhea") + 8);
+    const os2 = data.readUInt32BE(data.indexOf("OS/2") + 8);
+    data.writeInt16BE(descent, hhea + 6);
+    data.writeUInt16BE(800, os2 + 74);
+    data.writeUInt16BE(0, os2 + 76);
+  })("U", "baseline");
+  assert.deepEqual(draw(0), [[0, 1000]]);
+  assert.deepEqual(draw(-200), [[0, 800]]);
 });
 
 test("positive descender restores a wrapped WinDescent only with both signed metrics", t => {
@@ -442,6 +465,51 @@ test("a declared inverted stroke rectangle fills the source box even when the la
   assert.ok(Math.abs(Math.max(...ys) - Math.min(...ys) - 11.2655) < 1e-6);
 });
 
+test("a free inverted rectangle recovers its corner from the baseline, border, and glyph descent", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-inv-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = path.join(dir, "inv.otf");
+  const glyph = new opentype.Glyph({
+    name: "g", unicode: 103, advanceWidth: 500,
+    path: (() => { const p = new opentype.Path(); p.moveTo(0, -200); p.lineTo(0, 400); p.lineTo(300, 400); p.lineTo(300, -200); p.close(); return p; })(),
+  });
+  const font = new opentype.Font({
+    familyName: "InvFixture", styleName: "Regular", unitsPerEm: 1000,
+    ascender: 800, descender: -200,
+    glyphs: [new opentype.Glyph({ name: ".notdef", advanceWidth: 500 }), glyph],
+  });
+  fs.writeFileSync(fontFile, Buffer.from(font.toArrayBuffer()));
+  const drawn = [];
+  addText({ __drawContour(points) { drawn.push(points); } }, 10, 20, "g", {
+    layout: "altium", fontFile, height: 1, align: "left", valign: "baseline",
+    inverted: true, invertedRect: true, boxWidth: 1.2, boxHeight: 1.4,
+    knockoutMargin: 0.2, ttfOutlineEngine: "opentype",
+  });
+  const box = drawn.find(points => points.length === 4);
+  assert.ok(box);
+  const xs = box.map(p => p.x), ys = box.map(p => p.y);
+  assert.ok(Math.abs(Math.min(...xs) - 9.8) < 1e-6);
+  assert.ok(Math.abs(Math.min(...ys) - (20 - 200 / 600 - 0.2)) < 1e-6);
+  // A zero inset does not remove the part of the glyph below its baseline.
+  drawn.length = 0;
+  addText({ __drawContour(points) { drawn.push(points); } }, 10, 20, "g", {
+    layout: "altium", fontFile, height: 1, align: "left", valign: "baseline",
+    inverted: true, invertedRect: true, boxWidth: 1.2, boxHeight: 1.4,
+    knockoutMargin: 0, ttfOutlineEngine: "opentype",
+  });
+  const flush = drawn.find(points => points.length === 4);
+  assert.ok(Math.abs(Math.min(...flush.map(p => p.x)) - 10) < 1e-6);
+  assert.ok(Math.abs(Math.min(...flush.map(p => p.y)) - (20 - 200 / 600)) < 1e-6);
+  drawn.length = 0;
+  addText({ __drawContour(points) { drawn.push(points); } }, 0.2, 0.4, "g", {
+    layout: "altium", fontFile, height: 1, align: "left", valign: "baseline",
+    inverted: true, invertedRect: true, boxWidth: 1.2, boxHeight: 1.4,
+    boxOrigin: { x: 0, y: 0 }, knockoutMargin: 0.2, ttfOutlineEngine: "opentype",
+  });
+  const declared = drawn.find(points => points.length === 4);
+  assert.equal(Math.min(...declared.map(p => p.y)), 0);
+});
+
 test("barcode modules round once in AU before mirror and sheet projection", t => {
   const points = [];
   const plot = (x, y) => {
@@ -452,4 +520,40 @@ test("barcode modules round once in AU before mirror and sheet projection", t =>
     fixed: true, code39: false, runs: "111", reversed: false, plot };
   fixture(t)("H", "bottom", 0, {barcode});
   assert.deepEqual(points.map(x => x || 0), [0,333333,333333,0,666666,999999,999999,666666]);
+});
+
+test("a linear horizontal metric keeps the first pen bearing across frame alignments", t => {
+  const v5 = path.resolve(__dirname, "../../PCB_V5");
+  const board = path.join(v5, "temp-samples/Altium_PCB_Gerber_1000/Altium_1000/boards/AD0806/AD0806.PcbDoc");
+  const src = path.join(process.env.AD1000_DIST || path.join(v5, "lite/dist"), "src/altium");
+  if (!fs.existsSync(board) || !fs.existsSync(path.join(src, "cfb.js"))) {
+    return t.skip("requires the local Altium font fixture and Lite reader");
+  }
+  const cfb = new (require(path.join(src, "cfb")).AltiumCfb)();
+  cfb.open(board);
+  const fonts = [];
+  require(path.join(src, "fontScan")).parseAltiumEmbeddedFonts(cfb, fonts, []);
+  const font = fonts.find(f => f.familyName.startsWith("Montserrat"));
+  assert.ok(font);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-frame-bearing-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fontFile = path.join(dir, "face.ttf");
+  fs.writeFileSync(fontFile, font.data);
+  const bounds = (text, align, mirrorX = false) => {
+    const xs = [];
+    const unit = Math.floor(Math.round(7 / 0.00000254) / 1080) * 0.00000254;
+    addText({ __drawContour(pts) { for (const p of pts) xs.push(p.x / unit); } }, 0, 0, text, {
+      layout: "altium", fontFile, fontFamily: "Montserrat", bold: true, height: 7,
+      boxWidth: 32, boxHeight: 12, align, mirrorX, valign: "center",
+      altiumDeviceEm: 1080, ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype",
+    });
+    return [Math.min(...xs), Math.max(...xs)].map(v => Math.round(v * 2) / 2);
+  };
+  // At 783 ppem the design bearings for G and F are 31 and 65 pixels.
+  // Their hinted edges are 30 and 64. The first T has no such offset.
+  assert.equal(bounds("Giggle", "left")[0], -1);
+  assert.equal(bounds("T", "left")[0], 0);
+  assert.equal(bounds("G", "right")[1], -1);
+  assert.deepEqual(bounds("FRI3D", "center", true), [-1173.5, 1175.5]);
+  assert.deepEqual(bounds("CAMP", "center", true), [-1215, 1217]);
 });

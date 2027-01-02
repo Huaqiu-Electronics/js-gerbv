@@ -105,6 +105,70 @@ def raster_508(parser, bounds):
     return image
 
 
+def strip_metrics(a, b, bounds, dpi, stride_mm=100):
+    """超长板按整毫米分条，保留全幅坐标系和跨条带的四连通域。"""
+    left, bottom, right, top = bounds
+    ppm = dpi / 25.4
+    vertical = top - bottom > right - left
+    length = math.ceil(max(right - left, top - bottom) * ppm)
+    stride = int(stride_mm * ppm)
+    breadth = math.ceil(min(right - left, top - bottom) * ppm) + 2
+    if (length + 2) * breadth > 4_000_000_000:
+        raise MemoryError("oversized Gerber raster")
+    # 用全局编号合并相邻条带两侧的分量。只有同一行相邻的像素能跨缝连接。
+    sizes, parent = [0], [0]
+
+    def root(index):
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    last, edges = None, [None, None]
+    delta = count = 0
+    for pos in range(0, length, stride):
+        span = min(stride, length - pos)
+        stop = span + (2 if pos + span == length else 0)
+        if vertical:
+            box = left, top - (pos + span) / ppm, right, top - pos / ppm
+        else:
+            box = left + pos / ppm, bottom, left + (pos + span) / ppm, top
+        pair = []
+        for i, parser in enumerate((a, b)):
+            tile = viewer.rasterize_gerber(parser, box, dpi, max_dim=None)[0]
+            if vertical:
+                tile = tile.T
+            # 两张片各自校验两像素重叠区，不能仅校验 XOR。最后一片包含全幅末尾留白。
+            if pos and not np.array_equal(tile[:, :2], edges[i]):
+                raise ValueError("raster strips disagree at the seam")
+            edges[i] = tile[:, span:span + 2].copy()
+            pair.append(tile[:, :stop])
+        delta += int(np.count_nonzero(pair[0])) - int(np.count_nonzero(pair[1]))
+        diff = pair[0] != pair[1]
+        del pair, tile
+        pixels = int(np.count_nonzero(diff))
+        count += pixels
+        if not pixels:
+            last = None
+            continue
+        labels, n = label(diff)
+        offset = len(sizes) - 1
+        sizes.extend(np.bincount(labels[diff])[1:].tolist())
+        parent.extend(range(offset + 1, offset + n + 1))
+        if last is not None:
+            shared = (last != 0) & (labels[:, 0] != 0)
+            for prev, cur in zip(last[shared], labels[shared, 0]):
+                x, y = root(int(prev)), root(int(cur) + offset)
+                if x != y:
+                    parent[y] = x
+                    sizes[x] += sizes[y]
+                    sizes[y] = 0
+        last = labels[:, -1].astype(np.int64)
+        last[last != 0] += offset
+        del labels
+    return count, delta, sum(n for n in sizes if n >= 4), max(sizes)
+
+
 def measure(job):
     native, actual, x, y, dpi = job
     try:
@@ -130,22 +194,26 @@ def measure(job):
         try:
             if old_limit is not None:
                 Image.MAX_IMAGE_PIXELS = max(old_limit, pixels)
-            if dpi == 508:
-                ref, out = raster_508(a, bounds), raster_508(b, bounds)
+            if dpi == 2540 and max(bounds[2] - bounds[0], bounds[3] - bounds[1]) > 2000:
+                count, delta, sig, biggest = strip_metrics(a, b, bounds, dpi)
             else:
-                ref, _ = viewer.rasterize_gerber(a, bounds, dpi, max_dim=None)
-                out, _ = viewer.rasterize_gerber(b, bounds, dpi, max_dim=None)
+                if dpi == 508:
+                    ref, out = raster_508(a, bounds), raster_508(b, bounds)
+                else:
+                    ref, _ = viewer.rasterize_gerber(a, bounds, dpi, max_dim=None)
+                    out, _ = viewer.rasterize_gerber(b, bounds, dpi, max_dim=None)
+                diff = ref != out
+                delta = int(np.count_nonzero(ref)) - int(np.count_nonzero(out))
+                del ref, out
+                count = int(np.count_nonzero(diff))
+                sig = biggest = 0
+                if count:
+                    ids, _ = label(diff)
+                    sizes = np.bincount(ids[diff])
+                    sig, biggest = int(sizes[sizes >= 4].sum()), int(sizes.max())
+
         finally:
             Image.MAX_IMAGE_PIXELS = old_limit
-        diff = ref != out
-        delta = int(np.count_nonzero(ref)) - int(np.count_nonzero(out))
-        del ref, out
-        count = int(np.count_nonzero(diff))
-        sig = biggest = 0
-        if count:
-            ids, _ = label(diff)
-            sizes = np.bincount(ids[diff])
-            sig, biggest = int(sizes[sizes >= 4].sum()), int(sizes.max())
 
         def area(n):
             return round(n / (dpi / 25.4)**2, 4)

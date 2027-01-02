@@ -151,3 +151,60 @@ test("Sans line wrapping uses each whole AU advance up to the last ink edge", ()
   assert.deepEqual(baselines(width - 1).slice(1), [b, c]);
   assert.ok(baselines(width - 1)[0] > a);
 });
+
+test("Default wraps at the exact last ink edge, including odd pen widths", () => {
+  const au = 0.0254 / 10000, size = 600000;
+  // A and space each advance six units. The second A touches column four.
+  const units = n => Math.round(n * size / 6.00194);
+  const width = 200000 + 2 * units(6) + units(4);
+  function draw(pen, span) {
+    const y = [];
+    addText({ addLine: (x1, y1, x2, y2) => y.push(y1, y2) }, 0, 0, "A A", {
+      layout: "altium", strokeFont: "default", align: "left", valign: "bottom",
+      height: size * au, strokeWidth: pen * au, boxWidth: span * au, boxHeight: 12,
+    });
+    return Math.max(...y) - Math.min(...y);
+  }
+  for (const pen of [100000, 100001]) {
+    assert.ok(draw(pen, width) <= size * au);
+    assert.ok(draw(pen, width - 1) > 2 * size * au);
+  }
+});
+
+test("single-row Sans and Serif boxes keep local insets after mirroring and rotation", () => {
+  function strokes(face, text, align, valign, angle = 0, mirrorX = false) {
+    const xy = [];
+    addText({ addLine: (x, y, u, v) => xy.push([x, y], [u, v]) }, 0, 0, text, {
+      layout: "altium", strokeFont: face, align, valign, height: 2.10045, strokeWidth: 0.25,
+      boxWidth: 10, boxHeight: 5, angle, mirrorX,
+    });
+    const xs = xy.map(p => p[0]), ys = xy.map(p => p[1]);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  }
+  for (const face of ["sans", "serif"]) {
+    const box = strokes(face, "H", "left", "bottom");
+    assert.deepEqual(box.slice(0, 2), [0.25, 0.25]);
+    assert.deepEqual(strokes(face, "H\r\n", "left", "bottom"), box);
+    assert.deepEqual(strokes(face, "H\n", "left", "bottom", 270, true).slice(0, 2), [0.25, 0.25]);
+    assert.deepEqual(strokes(face, "H", "right", "top").slice(2), [-0.25, -0.25]);
+    const mid = strokes(face, "H", "center", "center");
+    assert.equal(mid[0] + mid[2], 0);
+    assert.equal(mid[1] + mid[3], 0);
+  }
+});
+
+test("a terminal stroke on the origin has zero ink extent and still participates in wrapping", () => {
+  const au = 0.0254 / 10000, size = 600000;
+  // A and a space advance by six units each. Both strokes of ! lie on its local X = 0.
+  const width = 200000 + 2 * Math.round(6 * size / 6.00194);
+  function height(span) {
+    const ys = [];
+    addText({ addLine: (x, y, u, v) => ys.push(y, v) }, 0, 0, "A !", {
+      layout: "altium", strokeFont: "default", align: "left", valign: "bottom",
+      height: size * au, strokeWidth: 100000 * au, boxWidth: span * au, boxHeight: 10,
+    });
+    return Math.max(...ys) - Math.min(...ys);
+  }
+  assert.ok(height(width) < 2);
+  assert.ok(height(width - 1) > 3);
+});
