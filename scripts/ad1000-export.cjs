@@ -24,11 +24,16 @@ const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 // 这一批 AD25 作业的名义设备字高由独立源尺寸约束确定，见 ad1000-font-device.cjs。
 // 同一作业四路共用配置。已有唯一墨区字格的文字仍按自身量化结果排版。
 const jobFont = Object.freeze({ altiumDeviceEm: 1080 });
+// 重放时由调用方传入原作业的本地制片日期。缺省保持工程变量，不借用文件修改时间。
+const printDate = process.env.AD1000_PRINT_DATE;
+// 批量作业要求各制造层独立出片。层集来自工程，不用参考片目录判断哪些层为空。
+const overrides = { font: jobFont, altiumIncludeEmptyLayers: true };
+if (printDate !== undefined) overrides.altiumPrintDate = printDate;
 
 // ASCII 和部分 V5 工程不携带字库。仅在缺字报错时提供同板 EmbeddedFonts6
 // 中该族的字面，逐份校验并记录摘要。绝不借用另一块板或修改工程里的标签。
 function plot(project, fonts) {
-  const render = () => projectToGerberFiles(project, { vendor: "auto", overrides: { font: jobFont } });
+  const render = () => projectToGerberFiles(project, { vendor: "auto", overrides });
   try { return render(); }
   catch (error) {
     let family = /needs a TTF\/OTF font.*\(family=(.*)\)\./.exec(error.message)?.[1];
@@ -42,19 +47,28 @@ function plot(project, fonts) {
     try {
       for (;;) {
         const previousCount = Object.keys(fonts).length;
-        for (const face of faces) {
-          if (face.familyName.toLowerCase() !== family.toLowerCase() || face.faceIndex ||
-              !["ttf","otf"].includes(face.format)) continue;
+        const matches = faces.filter(face => face.familyName.toLowerCase() === family.toLowerCase());
+        for (const face of matches) {
+          if (face.faceIndex || !["ttf","otf"].includes(face.format)) continue;
           const hash = sha(face.data);
           if (hash !== face.contentSha256) throw Error("EmbeddedFonts6 checksum mismatch");
           // 有些字体的完整名称本身就是字族名，且没有独立样式名。
           // 这类字面必须按声明的全名查找，重复追加字重会导致文件名与源名称不符。
-          const namedFace = !face.styleName && face.displayName === face.familyName;
+          // 独立字族的 Regular 也可带 600/900 字重。样式名明确时按族名提供，
+          // 不再从数值字重推导一个额外的 Bold 后缀。字库本身的 OS/2 位保持原值。
+          const namedFace = (!face.styleName && face.displayName === face.familyName) ||
+            (face.styleName === "Regular" && !face.italic);
           const name = namedFace ? family
             : family + (face.weight >= 600 ? " Bold" : "") + (face.italic ? " Italic" : "");
-          if (fonts[name] && fonts[name] !== hash) throw Error("ambiguous embedded font " + name);
-          fonts[name] = hash;
-          fs.writeFileSync(path.join(dir, name + "." + face.format), face.data);
+          // EmbeddedFonts6 的族名与显示名是两个独立字段。唯一字面且 AD 样式名为空时，
+          // 无样式请求也能按声明的族名定位它。保留 SFNT 字重和斜体，不覆盖多字面族。
+          const names = new Set([name]);
+          if (matches.length === 1 && !face.styleName) names.add(family);
+          for (const key of names) {
+            if (Object.hasOwn(fonts, key) && fonts[key] !== hash) throw Error("ambiguous embedded font " + key);
+            fonts[key] = hash;
+            fs.writeFileSync(path.join(dir, key + "." + face.format), face.data);
+          }
         }
         if (Object.keys(fonts).length === previousCount) throw error;
         process.env.HQPCB_FONT_DIR = dir;
@@ -114,7 +128,7 @@ function exportBoard() {
     pours: rows("copper_pour").length, actual: actual.length, islands: regions.size,
     multi: [...groups.values()].filter(n => n > 1).length,
     actualHoles: rows("copper_pour_contour").filter(x => +x.contour_type === 2 && regions.has(x.region_id)).length,
-    fonts: {}
+    fonts: Object.create(null)
   };
   // 铜、阻焊和钢网专项不渲染丝印和机械说明。目标层缺字仍会报错。
   const copperOnly = process.env.AD1000_COPPER_ONLY === "1";
@@ -155,6 +169,8 @@ function exportBoard() {
     view.rows = name => name === "graphic_label" ? kept : rows(name);
   }
   details.jobFont = jobFont;
+  details.altiumIncludeEmptyLayers = overrides.altiumIncludeEmptyLayers;
+  if (printDate !== undefined) details.altiumPrintDate = printDate;
   const { files } = plot(view, details.fonts);
   for (const f of files) {
     // 禁止保存排除了文字的片。允许同一次制造输出再作铜层初筛。

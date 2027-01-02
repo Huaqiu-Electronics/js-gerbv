@@ -91,3 +91,36 @@ test("FreeType accepts an in-memory face and only the requested extra Unicode sc
     input.writeUInt32LE(0xd800, input.length - 4);
     assert.throws(() => read(input));
   });
+
+const monoFace = {
+  unitsPerEm: 1000, tables: {},
+  charToGlyph() {
+    return { index: 1, advanceWidth: 600,
+      getBoundingBox: () => ({ x1: 10, x2: 520, y1: -12, y2: 686 }) };
+  },
+};
+const monoRow = size => ({ text: "a", size, width: 5130, height: 7125, frame: false });
+
+test("independent monochrome ink extents must agree on a single device height", () => {
+  // The two size constraints admit {35, 105} and {105, 106}. At 105
+  // both pitches are 95 AU. The hinted glyph occupies 54 by 75 pixels.
+  const rows = [monoRow(10003), monoRow(10076)];
+  for (const row of rows) {
+    assert.equal(altiumFaceDevice(monoFace, 1000, [row], () => assert.fail("ambiguous")), null);
+  }
+  const checked = [];
+  assert.equal(altiumFaceDevice(monoFace, 1000, rows, (row, device, em) => {
+    checked.push(row.size);
+    const pitch = Math.floor(row.size / device);
+    return em === 105 && 54 * pitch === row.width && 75 * pitch === row.height;
+  }), 105);
+  assert.deepEqual(checked, [10003, 10076]);
+});
+
+test("hinted outlines must match every row and cannot infer ink from a frame", () => {
+  const a = monoRow(10003), b = monoRow(10076);
+  assert.equal(altiumFaceDevice(monoFace, 1000, [a, b], row => row === a), null);
+  assert.equal(altiumFaceDevice(monoFace, 1000, [a, { ...b, frame: true }], () => true), null);
+  assert.equal(altiumFaceDevice(monoFace, 1000, [a, { ...b, baseline: true }], () => true), null);
+  assert.equal(altiumFaceDevice(monoFace, 1000, [a, b].map(r => ({ ...r, baseline: true })), () => true), 105);
+});

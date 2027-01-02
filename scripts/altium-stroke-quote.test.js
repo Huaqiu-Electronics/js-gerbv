@@ -257,3 +257,20 @@ test("a terminal stroke on the origin has zero ink extent and still participates
   assert.ok(height(width) < 2);
   assert.ok(height(width - 1) > 3);
 });
+
+test("a declared single-line stroke keeps a control cell after text serialization", () => {
+  function draw(text, single) {
+    const lines = [];
+    addText({ addLine(...args) { lines.push(args); } }, 0, 0, text, {
+      layout: "altium", strokeFont: "default", height: 0.762, strokeWidth: 0.1524,
+      align: "left", valign: "baseline", mirrorX: true, altiumSingleLineStroke: single,
+    });
+    return lines;
+  }
+  // CR and its normalized LF denote the same unsupported code in a single
+  // row. Without a single-line declaration the final break stays a break.
+  assert.deepEqual(draw("AB\r", true), draw("AB?", true));
+  assert.deepEqual(draw("AB\n", true), draw("AB?", true));
+  assert.deepEqual(draw("AB\n", false), draw("AB", false));
+  assert.notDeepEqual(draw("AB\n", true), draw("AB", true));
+});

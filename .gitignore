@@ -24,5 +24,16 @@ CMakeFiles/
 !/scripts/ad1000-rule-audit.cjs
 !/scripts/ad1000-stack-audit.cjs
 !/scripts/ad1000-film-keepout-audit.cjs
+!/scripts/ad1000-mask-audit.cjs
+!/scripts/ad1000-code39.py
+!/scripts/ad1000-code39.test.py
+!/scripts/ad1000-unit-audit.py
+!/scripts/ad1000-unit-audit.test.py
+!/scripts/ad1000-report.py
+!/scripts/ad1000-progress.py
+!/scripts/ad1000-progress.test.py
+!/scripts/ad1000-coverage.py
 !/scripts/altium-job-font.test.js
+!/scripts/altium-bold.test.js
+!/scripts/altium-mask-audit.test.js
 REPORT_*.md

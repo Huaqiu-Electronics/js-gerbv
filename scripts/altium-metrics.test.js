@@ -107,6 +107,32 @@ test("AD device text uses the hinted left edge and the font's design advances", 
   assert.deepEqual(starts("HH H", { bold: true, faceAlreadyBold: true }), [0, 500, 1250]);
   assert.equal(probe.mock.callCount(), 2);
 
+  // 同一个 Regular 字面按请求合成斜体。上下边的相对位移独立于锚点与字距。
+  function slant(file, italic) {
+    const points = [];
+    addText({ __drawContour(ring) { points.push(...ring); } }, 0, 0, "H", {
+      layout: "altium", fontFile: file, height: 2.54, align: "left", valign: "bottom",
+      altiumDeviceEm: 1000, ttfSnapDeviceGrid: true, ttfOutlineEngine: "freetype", italic,
+    });
+    const ys = points.map(p => p.y);
+    const left = y => Math.min(...points.filter(p => p.y === y).map(p => p.x));
+    return (left(Math.max(...ys)) - left(Math.min(...ys))) / (Math.max(...ys) - Math.min(...ys));
+  }
+  assert.ok(Math.abs(slant(fontFile, true) - 1 / 3) < 1 / 800);
+  assert.deepEqual(starts("HHH", { italic: true }), [0, 500, 1000]);
+  assert.equal(slant(fontFile, false), 0);
+  // 模拟带斜体标记的原生字面。探针仍给直边，便于识别重复剪切。
+  const italicFile = path.join(dir, "italic.otf");
+  const data = fs.readFileSync(fontFile);
+  for (let i = 12; i < 12 + 16 * data.readUInt16BE(4); i += 16) {
+    if (data.toString("ascii", i, i + 4) === "head") {
+      const pos = data.readUInt32BE(i + 8) + 44;
+      data.writeUInt16BE(data.readUInt16BE(pos) | 2, pos);
+    }
+  }
+  fs.writeFileSync(italicFile, data);
+  assert.equal(slant(italicFile, true), 0);
+
   // A 1001-unit cell at 1400 device pixels realizes 1398.601… pixels per em.
   // The outline probe and the hmtx advance must use the same integer em.
   font.tables.os2.usWinDescent = 201;
