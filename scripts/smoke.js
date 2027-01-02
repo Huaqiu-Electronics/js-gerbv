@@ -6,6 +6,30 @@ const gerbv = require("../index.js");
 
 {
   const assert = require("node:assert/strict");
+  const { PNG } = require("pngjs");
+  const img = gerbv.createImage({ unit: "mm" });
+  for (const hole of [0, -1, 4, 5]) assert.throws(() => img.addFlashAnnulus(0, 0, 4, hole), RangeError);
+  assert.throws(() => img.addFlashAnnulus(0, NaN, 4, 2), TypeError);
+  img.addFlashCircle(3, 3, 0.4).addFlashAnnulus(3, 3, 4, 2)
+    .addFlashCircle(8, 3, 4).addFlashAnnulus(8, 3, 4, 2, true)
+    .addFlashAnnulus(13, 3, 4, 1);
+  const text = img.exportRs274x().toString("utf8");
+  assert.equal((text.match(/%AMAnnulus/g) || []).length, 2);
+  assert.equal((text.match(/D03\*/g) || []).length, 5);
+  assert.match(text, /1,1,4\.000000,0,0\*\s+1,0,2\.000000,0,0\*/);
+  const png = PNG.sync.read(img.exportPng({
+    dpi: 2540, region: { x: 0, y: 0, width: 16, height: 6 }, padding: 0,
+    background: "#000000", foreground: "#ffffff",
+  }));
+  const at = x => png.data[(300 * png.width + x) * 4];
+  assert.deepEqual([300, 350, 450, 800, 950, 1300, 1375].map(at), [255, 0, 255, 255, 0, 0, 255]);
+  const tiny = gerbv.createImage({ unit: "mm" });
+  tiny.addFlashAnnulus(0, 0, 1, 0.9999999);
+  assert.throws(() => tiny.exportRs274x(), /aperture grid/);
+}
+
+{
+  const assert = require("node:assert/strict");
   const img = gerbv.createImage({ unit: "mm" });
   assert.throws(() => img.createPolyline(0, 0, -0.1), /non-negative width/);
   const pl = img.createPolyline(0, 0, 0);

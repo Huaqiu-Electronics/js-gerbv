@@ -48,6 +48,11 @@ test("baseline ink needs a unique grid and exact outlines for every label", () =
   const row = { text: "HHHH", baseline: true, size: 1234567, width: 3151 * 709, height: 1255 * 709 };
   const solve = (rows, accept = () => true) => altiumFaceDevice(face, 1000, rows, accept);
   assert.equal(solve([row], (_, device, em) => device === em), 1739);
+  // 同一设备上换字号时，逐行重新计算 AU 间距。任一字号不成立就没有共同解。
+  const larger = { ...row, size: 1739 * 800 + 1, width: 3151 * 800, height: 1255 * 800 };
+  assert.equal(solve([row, larger]), 1739);
+  assert.equal(solve([larger, row], r => r === row), null);
+  assert.equal(solve([row, { ...larger, height: larger.height + 1 }]), null);
   assert.equal(solve([{ ...row, baseline: false }]), null);
   assert.equal(solve([row, { ...row }], r => r === row), null);
   assert.equal(solve([row, { ...row, width: row.width + 1 }]), null);

@@ -557,6 +557,10 @@ function wrapImage(native, handle, layerOpts, imageOpts = {}) {
     addFlashDrillPaths(x, y, stroke, paths, label) {
       return native.addFlashDrillPaths(handle, x, y, stroke, paths, label);
     },
+    addFlashAnnulus(x, y, outer, inner, clear = false) {
+      native.addFlashAnnulus(handle, x, y, outer, inner, clear);
+      return img;
+    },
     // P 光圈的角度指向局部首顶点，直径为外接圆直径。
     addFlashRegularPolygon(x, y, diameter, sides, rotationDeg = 0, clear = false) {
       native.addFlashRegularPolygon(handle, x, y, diameter, sides, rotationDeg, clear);

@@ -225,7 +225,7 @@ def measure(job):
 
 
 def export(job):
-    boards, dest, board, route, dpi, exclude_silk, silk_only = job
+    boards, dest, board, route, dpi, exclude_silk, silk_films = job
     try:
         heap = int(os.environ.get("AD1000_HEAP_MB", "5500"))
         if heap < 1:
@@ -234,7 +234,8 @@ def export(job):
                         boards, dest, board, route], check=True,
                        env=dict(os.environ, AD1000_COPPER_ONLY="1" if dpi == 508 else "0",
                                 AD1000_EXCLUDE_SILK_LABELS="1" if exclude_silk else "0",
-                                AD1000_SILK_ONLY="1" if silk_only else "0"))
+                                AD1000_SILK_ONLY="1" if silk_films else "0",
+                                AD1000_SILK_FILMS=",".join(sorted(silk_films))))
         return None
     except subprocess.CalledProcessError as error:
         failure = dest / board / route / "error.txt"
@@ -264,7 +265,8 @@ def run(args):
     jobs = [(boards, dest, i, r, args.dpi) for i in ids for r in ROUTES]
     with ThreadPoolExecutor(args.jobs) as pool:
         exclude_silk = bool(selected and selected.isdisjoint({"GTO", "GBO"}))
-        errors = list(pool.map(export, [(*job, exclude_silk, silk_only) for job in jobs]))
+        silk_films = selected if silk_only else set()
+        errors = list(pool.map(export, [(*job, exclude_silk, silk_films) for job in jobs]))
 
     # 两种分辨率共享同一批出片、原点和字体。单独写出初筛摘要，不能按面积选择版本。
     status = compare_files(args.dpi, args.jobs, dest, jobs, errors, selected, "summary.json")

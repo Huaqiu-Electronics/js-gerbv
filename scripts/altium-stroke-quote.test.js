@@ -4,6 +4,26 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { addText } = require("../lib/add-text.js");
 
+test("free stroke snap uses the actual ink above and below the baseline", () => {
+  function bounds(text, angle = 0, mirrorX = false, valign = "top") {
+    const xs = [], ys = [];
+    addText({ addLine(x, y, u, v) { xs.push(x, u); ys.push(y, v); } }, 0, 0, text, {
+      layout: "altium", strokeFont: "default", height: 1.143, strokeWidth: .254,
+      align: "left", valign, angle, mirrorX, altiumStrokeOriginAu: { x: 0, y: 0 },
+    });
+    return [Math.min(...xs), Math.max(...ys), Math.min(...ys)];
+  }
+  const plain = bounds("A"), quoted = bounds("'A'");
+  assert.equal(plain[1], -.254);
+  assert.equal(quoted[1], plain[1]);
+  assert.ok(quoted[2] < plain[2]);
+  assert.deepEqual(bounds("'A'", 90, true).slice(0, 2), [.254, -.254]);
+  const lower = bounds(".ProjectTitle", 0, false, "bottom");
+  assert.equal(lower[2], .254);
+  assert.ok(lower[1] > bounds("A", 0, false, "bottom")[1]);
+  assert.ok(bounds(".ProjectTitle", 0, false, "baseline")[2] < 0);
+});
+
 test("Default frame passes only spaces starting outside the line to the next row", () => {
   function draw(text, columns) {
     const lines = [];
@@ -18,6 +38,25 @@ test("Default frame passes only spaces starting outside the line to the next row
   assert.deepEqual(draw("AA \nB", 13), draw("AA\nB", 13));
   assert.deepEqual(draw("AA  \nB", 13), draw("AA\n B", 13));
   assert.notDeepEqual(draw("AA \nB", 11), draw("AA\nB", 11));
+});
+
+test("Default comma ink hangs below the baseline without advancing the next line", () => {
+  function draw(text) {
+    const lines = [];
+    addText({ addLine: (x, y, u, v) => lines.push([x, y, u, v]) }, 0, 0, text, {
+      layout: "altium", strokeFont: "default", align: "left", valign: "bottom",
+      height: 6.00194, strokeWidth: 1, boxWidth: 22, boxHeight: 55,
+    });
+    return lines;
+  }
+  // 每格 1 mm，基线距为 (6 + 2) × 1.2。下伸字母再增加 2 mm。
+  const comma = draw("A,\nA");
+  assert.deepEqual(draw("A, A"), comma);
+  assert.deepEqual(comma[0], draw("A\nA")[0]);
+  assert.equal(comma[0][1], 10.6);
+  assert.equal(comma[12][3], 8.6);
+  assert.equal(draw("Ag,\nA")[0][1], 12.6);
+  assert.equal(draw("A\nA,").at(-1)[3], 1);
 });
 
 test("Altium stroke endpoints use the plot grid after rotation and reflection", () => {
@@ -102,14 +141,24 @@ test("AD stroke advances in whole AU and the relative plot grid uses both origin
   assert.deepEqual(reflected.lines[25], [-0.67711, -4.06269, -1.01567, -4.40125]);
 });
 
-test("AD incomplete origins and framed strokes preserve the original layout", () => {
+test("AD incomplete origins preserve the original layout, including frames", () => {
   const old = plotStrokeAtOrigin(undefined);
+  const box = { boxWidth: 12, boxHeight: 3, align: "center", valign: "center" };
   assert.deepEqual(old.lines[25], [4.06269, 0.67711, 4.40124, 1.01567]);
   for (const origin of [{ x: 0 }, { y: 1 }, { x: 1, y: NaN }, { x: 0, y: 1.5 }]) {
     assert.deepEqual(plotStrokeAtOrigin(origin), old);
+    assert.deepEqual(plotStrokeAtOrigin(origin, box), plotStrokeAtOrigin(undefined, box));
   }
+});
+
+test("ordinary frames plot D01 on the sheet grid after local alignment and rotation", () => {
   const box = { boxWidth: 12, boxHeight: 3, align: "center", valign: "center" };
-  assert.deepEqual(plotStrokeAtOrigin({ x: 1, y: -1 }, box), plotStrokeAtOrigin(undefined, box));
+  const origin = { x: 0, y: 0 };
+  assert.deepEqual(plotStrokeAtOrigin(origin, box).lines[25], [1.69279, 0.16928, 2.03134, 0.50783]);
+  const turned = { ...box, strokeFont: "serif", angle: 90, mirrorX: true };
+  const shifted = { x: 1, y: -1 };
+  assert.deepEqual(plotStrokeAtOrigin(origin, turned).lines[25], [-0.50789, -2.00254, 0.50789, -2.34114]);
+  assert.deepEqual(plotStrokeAtOrigin(shifted, turned).lines[25], [-0.50789, -2.00254, 0.50789, -2.34113]);
 });
 
 test("Sans and Serif multiline frames use glyph bounds and keep empty rows", () => {

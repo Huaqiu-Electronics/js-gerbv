@@ -217,4 +217,28 @@ test("AD device text uses the hinted left edge and the font's design advances", 
   // Frame and glyph are both projected, each from its own anchor.
   const projected = knockout([big, small], { x: 0, y: 0 });
   assert.deepEqual(projected, [big.width + pad, big.width].map(mm => Math.round(mm * 1e5) * 10));
+
+  // A physical bold face may recover the grid only if both saved axes
+  // agree with the actual hinted ink. Synthetic bold has no such evidence.
+  const boldFile = path.join(dir, "bold.otf");
+  const boldBytes = fs.readFileSync(fontFile);
+  const os2 = boldBytes.readUInt32BE(boldBytes.indexOf("OS/2") + 8);
+  boldBytes.writeUInt16BE(700, os2 + 4);
+  fs.writeFileSync(boldFile, boldBytes);
+  probe.mock.mockImplementation(() => JSON.stringify({ 72: { advance: 501, commands: [null,
+    { type: "M", x: 20, y: 0 }, { type: "L", x: 20, y: -802 },
+    { type: "L", x: 321, y: -802 }, { type: "L", x: 321, y: 0 }, { type: "L", x: 20, y: 0 },
+  ] } }));
+  const label = { text: "H", width: au(301 * 997), height: au(802 * 997), bottom: true };
+  const styled = { fontFile: boldFile, bold: true, valign: "bottom", altiumDeviceEm: 900 };
+  const standard = starts("HHH", styled);
+  const expected = starts("HHH", { ...styled, altiumDeviceEm: 1003 });
+  assert.notDeepEqual(standard, expected);
+  assert.deepEqual(starts("HHH", { ...styled, altiumInkGroup: [label] }), expected);
+  for (const key of ["width", "height"]) {
+    const wrong = { ...label, [key]: label[key] + au(1) };
+    assert.deepEqual(starts("HHH", { ...styled, altiumInkGroup: [label, wrong] }), standard);
+  }
+  assert.deepEqual(starts("HHH", { ...styled, fontFile, altiumInkGroup: [label] }),
+    starts("HHH", { ...styled, fontFile }));
 });

@@ -120,6 +120,8 @@ function exportBoard() {
   const copperOnly = process.env.AD1000_COPPER_ONLY === "1";
   const excludeSilk = copperOnly || process.env.AD1000_EXCLUDE_SILK_LABELS === "1";
   const silkOnly = process.env.AD1000_SILK_ONLY === "1";
+  const overlays = new Set((process.env.AD1000_SILK_FILMS || "GTO,GBO").split(","));
+  if (silkOnly && [...overlays].some(key => !["GTO", "GBO"].includes(key))) throw Error("invalid overlay");
   if (silkOnly && excludeSilk) throw Error("conflicting target layers");
   const view = excludeSilk || silkOnly ? Object.create(project) : project;
   if (copperOnly) {
@@ -135,8 +137,11 @@ function exportBoard() {
   } else if (silkOnly) {
     const { SILK_LAYER_TOP, SILK_LAYER_BOTTOM } = load("src/export/gerbvCommon");
     const labels = rows("graphic_label");
-    const kept = labels.filter(row => [SILK_LAYER_TOP, SILK_LAYER_BOTTOM].includes(Number(row.layer_id)));
+    // 单面专项须完整保留目标层。另一面缺少字体时，也不能把未排版的一面存成结果。
+    const ids = new Set([...overlays].map(key => key === "GTO" ? SILK_LAYER_TOP : SILK_LAYER_BOTTOM));
+    const kept = labels.filter(row => ids.has(Number(row.layer_id)));
     details.excludedNonSilkLabels = labels.length - kept.length;
+    details.selectedOverlays = [...overlays];
     view.rows = name => name === "graphic_label" ? kept : rows(name);
   } else if (excludeSilk) {
     const { SILK_LAYER_TOP, SILK_LAYER_BOTTOM } = load("src/export/gerbvCommon");
@@ -153,7 +158,8 @@ function exportBoard() {
   const { files } = plot(view, details.fonts);
   for (const f of files) {
     // 禁止保存排除了文字的片。允许同一次制造输出再作铜层初筛。
-    if (silkOnly && !["SilkTop.GTO", "SilkBottom.GBO"].includes(f.name)) continue;
+    if (silkOnly && !(f.name === "SilkTop.GTO" && overlays.has("GTO")) &&
+        !(f.name === "SilkBottom.GBO" && overlays.has("GBO"))) continue;
     if (excludeSilk && !/^Copper.*\.G(TL|BL|P?[1-9]\d*)$/.test(f.name) &&
         (copperOnly || !/^(Soldermask|Pastemask)_(Top|Bottom)\.GBR$/.test(f.name))) continue;
     if (path.basename(f.name) !== f.name) throw Error("invalid export filename");

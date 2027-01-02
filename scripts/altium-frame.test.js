@@ -55,6 +55,21 @@ function fixture(t, symbol = false, editMetrics) {
   };
 }
 
+test("free TrueType ink bounds count end spaces without stretching the glyphs", t => {
+  const draw = fixture(t);
+  for (const angle of [0, 90]) {
+    for (const [line, width, offset] of [
+      ["H", 300, 0], [" H", 550, 250], ["  H", 800, 500], ["H ", 750, 0], [" H ", 1000, 250],
+    ]) {
+      for (const inkSize of ["auto", { width: width * 0.00254, height: 700 * 0.00254 }]) {
+        const opts = { align: "left", boxWidth: 0, boxHeight: 0, inkSize };
+        assert.deepEqual(draw(line, "bottom", angle, opts, true), [[-offset - 300, -offset + 0]]);
+        assert.deepEqual(draw(line, "bottom", angle, { ...opts, mirrorX: false }, true), [[offset, offset + 300]]);
+      }
+    }
+  }
+});
+
 test("mirrored bars share the caption origin and leave the measured letter height clear", t => {
   const draw = fixture(t);
   const barcode = {
